@@ -29,6 +29,10 @@ export const COMPATIBLE_ADDITIVE_MIGRATIONS: Readonly<Record<string, string>> = 
   // and a redacted impact classification. Stage 10 remains a safe runtime
   // recovery target while the Stage 11 executor candidate is evaluated.
   '20261009100000_stage11_automation_action_order': '4f0630406c83d5521a9921f9fab37d0b4d44798a8a5b43b9b61a79e8d956bee1',
+  // Stage 12 adds OAuth-token/scope tables and normalized selected-Area rows.
+  // This Stage 11 runtime does not enable Alexa, but remains a usable
+  // fail-closed recovery build after that additive schema is installed.
+  '20261009110000_stage12_alexa_oauth_scope': 'b3e1523009008bcd04b11172150e0d2112b881b03d8f3f137ca2ef81b9b94593',
 });
 export const CANONICAL_PRODUCTION_ORIGIN = 'https://dinodia-platform-v2.vercel.app';
 export function isRuntimeTargetValid(): boolean { return runtimeTargetIsValid(process.env); }
@@ -56,5 +60,8 @@ export function isSchemaReady(migrations: readonly CompletedMigration[], modelCo
   if (hasStage5 && !newer.some((migration) => migration.migration_name === '20261004050000_stage4_customer_lan_tls_identity')) return false;
   const hasStage8 = newer.some((migration) => migration.migration_name === '20261006180000_stage8_commissioning_and_installation');
   if (hasStage8 && (!hasStage5 || !hasProspectiveRoomAccess || !hasMobileAccess)) return false;
-  return modelCount === REQUIRED_MODEL_COUNT + (hasStage5 ? 1 : 0) + (hasProspectiveRoomAccess ? 1 : 0);
+  const hasStage11 = newer.some((migration) => migration.migration_name === '20261009100000_stage11_automation_action_order');
+  const hasStage12Alexa = newer.some((migration) => migration.migration_name === '20261009110000_stage12_alexa_oauth_scope');
+  if (hasStage12Alexa && !hasStage11) return false;
+  return modelCount === REQUIRED_MODEL_COUNT + (hasStage5 ? 1 : 0) + (hasProspectiveRoomAccess ? 1 : 0) + (hasStage12Alexa ? 8 : 0);
 }
