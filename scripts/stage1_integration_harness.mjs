@@ -11931,6 +11931,9 @@ async function hubSyncStreamReconciliationChecks() {
   const rejectedStreamId = `stage-stale-${crypto.randomUUID()}`;
   const areaId = `stage-sync-reconcile-${crypto.randomUUID()}`;
   const rejectedAreaId = `stage-sync-reconcile-denied-${crypto.randomUUID()}`;
+  const requestLossAreaId = `stage-request-loss-retained-${crypto.randomUUID()}`;
+  const requestLossRetiredAreaId = `stage-request-loss-retired-${crypto.randomUUID()}`;
+  let requestLossStreamId = null;
   const auditBefore = new Set((await prisma.auditEvent.findMany({ where: {
     actorId: hubInstallationId, action: 'hub_sync_stream_reconciled', targetId: hubInstallationId,
   }, select: { id: true } })).map((row) => row.id));
@@ -11981,13 +11984,61 @@ async function hubSyncStreamReconciliationChecks() {
       fail('A stale prior cursor could rebind the accepted stream or create a domain effect');
     }
     console.log('[stage5:integration] PASS: a machine-authenticated exact first batch transitions only from the current active server cursor; event, cursor, audit and receipt commit atomically; exact retry reuses one receipt; stale transition is denied without effects');
+    // Exercise the actual OS recovery owner against the unchanged signed
+    // Production-compatible route in this DISPOSABLE database. A lost original
+    // request is not fabricated or replayed, and the old receipt is retained.
+    const { Store } = createRequire(import.meta.url)(path.join(osRoot, 'src/store.js'));
+    const recoveryStore = new Store(path.join(tempRoot, 'request-loss-store.json'));
+    await recoveryStore.saveArea({ name: 'Retained request-loss room' }, requestLossAreaId);
+    await recoveryStore.savePlatform({ paired: true, homeId: customerFixture.homeOneId,
+      hubInstallId: hubInstallationId, cloudRevision: exactRetry.body.cloudRevision });
+    await prisma.area.create({ data: { homeId: customerFixture.homeOneId, osAreaId: requestLossRetiredAreaId,
+      originalName: 'Retired request-loss room', status: 'ACTIVE', revision: 1 } });
+    const retainedEvents = [
+      { id: crypto.randomUUID(), sequence: 1, type: 'sync.compacted', aggregateId: '', occurredAt: now,
+        critical: false, payload: { supersededBy: 2 } },
+      { id: crypto.randomUUID(), sequence: 2, type: 'area.upsert', aggregateId: requestLossAreaId,
+        occurredAt: now, critical: true, payload: { osAreaId: requestLossAreaId, name: 'Retained request-loss room', icon: 'room' } },
+      { id: crypto.randomUUID(), sequence: 3, type: 'area.tombstone', aggregateId: requestLossRetiredAreaId,
+        occurredAt: now, critical: true, payload: { osAreaId: requestLossRetiredAreaId, removedAt: now } },
+    ];
+    await recoveryStore.commit(state => Object.assign(state.syncOutbox, {
+      streamId: nextStreamId, acknowledgedSequence: 0, nextSequence: 4, inFlight: null,
+      cloudRevision: exactRetry.body.cloudRevision, configurationAppliedRevision: exactRetry.body.cloudRevision,
+      lastErrorCode: 'hub_sync_stream_reconciliation_required', events: retainedEvents,
+    }));
+    const prepared = await recoveryStore.prepareSyncRequestLossRecovery({ previousStreamId: nextStreamId,
+      previousAcknowledgedSequence: 0, previousNextSequence: 4, serverAcceptedSequence: 1,
+      acceptedRequestBodyHash: sha256(JSON.stringify(body)), now: Date.now() });
+    requestLossStreamId = prepared.streamId;
+    await recoveryStore.prepareSyncBatch(hubInstallationId, {
+      kind: 'dinodia_os', version: 'request-loss-fixture', capabilities: { nativeSyncOutbox: { ...syncStatus, queueDepth: 4 } },
+    });
+    const recoveredBatch = await recoveryStore.prepareSyncStreamReconciliation({ previousStreamId: nextStreamId, previousAcceptedSequence: 1 });
+    const recoveredBody = { serial: customerFixture.identityOneSerial, identityGeneration: customerFixture.identityOneGeneration, ...recoveredBatch };
+    const recovered = await machineRequest({ base: `http://127.0.0.1:${appPort}`, path: '/api/hub-agent/v2/sync', machineSecret: customerFixture.machineSecret, body: recoveredBody });
+    const recoveredRetry = await machineRequest({ base: `http://127.0.0.1:${appPort}`, path: '/api/hub-agent/v2/sync', machineSecret: customerFixture.machineSecret, body: recoveredBody });
+    const retiredArea = await prisma.area.findUnique({ where: { homeId_osAreaId: { homeId: customerFixture.homeOneId, osAreaId: requestLossRetiredAreaId } }, select: { status: true } });
+    if (recovered.response.status !== 200 || recovered.body.streamReconciled !== true
+      || recoveredRetry.response.status !== 200 || recoveredRetry.body.duplicate !== true
+      || retiredArea?.status !== 'RETIRED'
+      || await prisma.hubSyncReceipt.count({ where: { hubInstallationId, streamId: nextStreamId } }) !== 1
+      || await prisma.hubSyncReceipt.count({ where: { hubInstallationId, streamId: requestLossStreamId } }) !== 1) {
+      fail(`Retained request-loss stream did not earn an audited exact receipt (${recovered.response.status}/${recovered.body.errorCode || 'none'})`);
+    }
+    await recoveryStore.acknowledgeSyncBatch(recoveredRetry.body);
+    if (!recoveryStore.getSyncOutbox().requestLossRecovery.completedAt
+      || recoveryStore.getSyncOutbox().events.some(event => event.sequence > recoveryStore.getSyncOutbox().acknowledgedSequence)) {
+      fail('Retained request-loss events were not retired by their actual replacement-stream receipt');
+    }
+    console.log('[stage5:integration] PASS: actual OS request-loss recovery archived the old cursor, retained every pending event and tombstone, and earned one new-stream audit/receipt; exact retry preserved the old receipt and did not repeat effects');
   } finally {
-    await prisma.hubSyncReceipt.deleteMany({ where: { hubInstallationId, streamId: { in: [nextStreamId, rejectedStreamId] } } }).catch(() => {});
+    await prisma.hubSyncReceipt.deleteMany({ where: { hubInstallationId, streamId: { in: [nextStreamId, rejectedStreamId, requestLossStreamId].filter(Boolean) } } }).catch(() => {});
     const createdAuditIds = (await prisma.auditEvent.findMany({ where: {
       actorId: hubInstallationId, action: 'hub_sync_stream_reconciled', targetId: hubInstallationId,
     }, select: { id: true } })).map((row) => row.id).filter((id) => !auditBefore.has(id));
     if (createdAuditIds.length) await prisma.auditEvent.deleteMany({ where: { id: { in: createdAuditIds } } }).catch(() => {});
-    await prisma.area.deleteMany({ where: { homeId: customerFixture.homeOneId, osAreaId: { in: [areaId, rejectedAreaId] } } }).catch(() => {});
+    await prisma.area.deleteMany({ where: { homeId: customerFixture.homeOneId, osAreaId: { in: [areaId, rejectedAreaId, requestLossAreaId, requestLossRetiredAreaId] } } }).catch(() => {});
     await prisma.hubInstallation.update({ where: { id: hubInstallationId }, data: original }).catch(() => {});
   }
 }
@@ -12195,6 +12246,12 @@ try {
   if (stage6TenantInvitationDecisionOnly) {
     await pendingInvitationRouteChecks(deliveryEnv);
   } else if (stage5SyncRecoveryOnly) {
+    if (process.env.STAGE5_REQUEST_LOSS_ONLY === '1') {
+      // Retain the real enrolled/authenticated customer fixture and actual
+      // machine-authenticated routes; omit unrelated invitation race tests
+      // from this narrowly scoped recovery verification.
+      await hubSyncStreamReconciliationChecks();
+    } else {
     await pendingInvitationRouteChecks(deliveryEnv);
     await mobileSessionContractChecks();
     await installationBootstrapChecks();
@@ -12202,6 +12259,7 @@ try {
     await hubSyncConfigurationRefreshChecks();
     await hubSyncStreamReconciliationChecks();
     await boundedSyncBatchAcceptanceCheck();
+    }
   } else if (stage12AlexaOnly) {
     // Focused development mode still runs the real disposable auth fixture
     // and actual OAuth routes, while the normal maintained package command
