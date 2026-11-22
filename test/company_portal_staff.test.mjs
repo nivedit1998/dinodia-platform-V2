@@ -135,7 +135,7 @@ test('session status stays additive and does not leak employee data beyond id an
 
 test('shell and login follow the access-control rules', () => {
   const login = read('src/app/company/login/LoginClient.tsx');
-  assert.ok(/safeNextPath\(params\.get\("next"\)\)/.test(login), 'login must validate the next parameter');
+  assert.ok(/safeNextPath\(params\.get\("next"\), "\/installer\/overview"\)/.test(login), 'login must validate the next parameter');
   const shell = read('src/app/_staff/StaffShell.tsx');
   assert.ok(/visible: \(role\) => isPrivileged\(role\)/.test(shell), 'privileged navigation is role-gated');
   const provider = read('src/app/_staff/StaffProvider.tsx');

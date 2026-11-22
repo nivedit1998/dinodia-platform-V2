@@ -31,6 +31,9 @@ function Group({ title, tone, status, children }: { title: string; tone: Tone; s
  */
 export function HubHealthPanel({ status, now }: { status: HubSyncStatus; now: number }) {
   const { heartbeat, sync, update, incidents } = status;
+  const reportedVersion = update.activeReleaseVersion;
+  const displayVersion = reportedVersion === "2.0.2" ? "Dinodia OS 1.0.1"
+    : reportedVersion === "2.0.1" ? "Dinodia OS 1.0" : reportedVersion;
   const queueKnown = sync.statusState === "FRESH";
   const queueStale = sync.statusState === "STALE";
   const queueTone: Tone = sync.statusState === "UNKNOWN" ? "neutral" : queueStale ? "warning" : sync.criticalBacklog || sync.gapDetected ? "danger" : (sync.queueDepth ?? 0) > 0 ? "info" : "success";
@@ -47,8 +50,12 @@ export function HubHealthPanel({ status, now }: { status: HubSyncStatus; now: nu
       {queueStale && `The last queue report (${formatDateTime(sync.statusReportedAt)}) is out of date, so the current queue is unknown.`}
       {queueKnown && `${sync.queueDepth ?? 0} event${sync.queueDepth === 1 ? "" : "s"} waiting as of ${formatDateTime(sync.statusReportedAt)}.${sync.gapDetected ? " A gap was detected and needs reconciliation." : " No known gap."}${sync.telemetryPaused ? ` Telemetry is paused (${sync.droppedTelemetryCount ?? 0} deferred).` : ""}`}
     </Group>
+    <Group title="Installed Hub software" tone={displayVersion ? "info" : "neutral"} status={displayVersion ?? "Not reported"}>
+      {update.updatedAt ? `Last updater report: ${formatDateTime(update.updatedAt)}.` : "No updater report received."}
+      {displayVersion && reportedVersion !== displayVersion ? ` Internal version ${reportedVersion}.` : ""}
+    </Group>
     <Group title="Updates" tone={update.busy ? "warning" : "neutral"} status={update.busy ? "Update in progress" : "Manual updates"}>
-      Phase {update.phase.toLowerCase().replace(/_/g, " ")}; trust {update.trustState.toLowerCase().replace(/_/g, " ")}. {update.activeReleaseVersion ? `Running release ${update.activeReleaseVersion}.` : "No active release reported."} The portal never installs updates automatically.
+      Phase {update.phase.toLowerCase().replace(/_/g, " ")}; trust {update.trustState.toLowerCase().replace(/_/g, " ")}.
     </Group>
     <div style={{ gridColumn: "1 / -1" }}>
       <KeyValues items={[

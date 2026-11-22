@@ -11,6 +11,7 @@ import { formatDateTime, formatRemaining, isPrivileged, loginPathFor, roleLabel 
 type NavItem = { href: string; label: string; match: (path: string) => boolean; visible: (role: string | null) => boolean };
 
 const NAV: NavItem[] = [
+  { href: "/installer/overview", label: "Overview", match: (p) => p === "/installer/overview", visible: () => true },
   { href: "/installer", label: "Assigned work", match: (p) => p === "/installer" || p.startsWith("/installer/provision"), visible: () => true },
   { href: "/installer/installation-requests", label: "Installation requests", match: (p) => p.startsWith("/installer/installation-requests"), visible: () => true },
   { href: "/installer/home-support", label: "Support access", match: (p) => p.startsWith("/installer/home-support"), visible: () => true },
@@ -53,7 +54,7 @@ function Frame({ children }: { children: ReactNode }) {
     <a className="dn-skip" href="#dn-main">Skip to main content</a>
     <header className="dn-shell-header">
       <div className="dn-shell-bar">
-        <Link className="dn-brand" href={"/installer" as never}><span className="dn-brand-dot" aria-hidden="true" /><span><small>Dinodia</small>Staff portal</span></Link>
+        <Link className="dn-brand" href={"/installer/overview" as never}><span className="dn-brand-dot" aria-hidden="true" /><span><small>Dinodia</small>Staff portal</span></Link>
         <nav className="dn-nav" aria-label="Staff portal">
           {NAV.filter((item) => item.visible(role)).map((item) => <Link key={item.href} href={item.href as never} aria-current={item.match(pathname) ? "page" : undefined}>{item.label}</Link>)}
         </nav>

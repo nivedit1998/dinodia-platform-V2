@@ -9,7 +9,7 @@ import { Button, Notice, TextField } from "../../_staff/ui";
 function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
-  const next = safeNextPath(params.get("next"));
+  const next = safeNextPath(params.get("next"), "/installer/overview");
   const reason = params.get("reason");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");

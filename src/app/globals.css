@@ -180,3 +180,15 @@ a, button { -webkit-tap-highlight-color: transparent; }
 @media (min-width: 900px) { .dn-grid-2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .dn-split { display: grid; grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); gap: 18px; align-items: start; } }
 
 @media print { .dn-shell-header, .dn-session, .dn-skip { display: none !important; } }
+
+/* Staff overview */
+.dn-overview-hero { border-radius: 24px; padding: clamp(24px, 6vw, 62px); margin-bottom: 30px; background: linear-gradient(125deg, #123e34, #205d4d); color: #fff; }
+.dn-overview-hero p { margin: 0; color: #c6e9dd; font-weight: 600; }
+.dn-overview-hero h1 { font-size: clamp(32px, 6vw, 58px); letter-spacing: -.05em; line-height: 1.05; margin: 12px 0; }
+.dn-overview-hero div { color: #e1f4ec; max-width: 46ch; }
+.dn-overview-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 14px; margin-top: 12px; }
+.dn-overview-card { display: block; border: 1px solid var(--border); border-radius: 16px; padding: 18px; background: var(--surface); color: var(--text); text-decoration: none; }
+.dn-overview-card:hover { border-color: var(--accent); background: var(--surface-2); }
+.dn-overview-card h3 { display: flex; justify-content: space-between; gap: 12px; margin: 0 0 6px; }
+.dn-overview-card p { color: var(--muted); margin: 0; }
+@media (max-width: 1080px) { .dn-shell-bar { flex-wrap: wrap; } .dn-nav { order: 3; width: 100%; margin-left: 0; flex-wrap: wrap; } }
