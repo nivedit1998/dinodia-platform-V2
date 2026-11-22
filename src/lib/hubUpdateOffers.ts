@@ -1,0 +1,189 @@
+import crypto from 'node:crypto';
+import type { Prisma } from '@prisma/client';
+import { Stage1AuthError } from '@/lib/stage1Auth';
+
+// OTA release offers. Platform decides WHO MAY BE SHOWN a signed release; it never builds,
+// signs, or serves release bytes (those come from the approved artifact origin) and a Hub
+// independently re-verifies every field that matters before it installs anything.
+
+export const OTA_ENVELOPE_MAX_BYTES = 16 * 1024;
+export const OTA_MAX_LIFETIME_MS = 72 * 60 * 60 * 1000;
+export const OTA_OFFER_WRITE_INTERVAL_MS = 5 * 60 * 1000;
+export const OTA_STATUS_STALE_MS = 15 * 60 * 1000;
+
+export function otaOffersEnabled(): boolean { return process.env.DINODIA_NATIVE_OTA_OFFERS_ENABLED === 'true'; }
+
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const object = value as Record<string, unknown>;
+    return `{${Object.keys(object).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+const V2_KEYS = ['version', 'releaseId', 'releaseVersion', 'channel', 'targetArch', 'minimumApiVersion', 'apiVersion', 'minimumStoreSchemaVersion',
+  'storeSchemaVersion', 'artifactUrl', 'artifactSha256', 'signingKeyId', 'releasedAt', 'expiresAt', 'rollbackPolicy', 'attemptId', 'sequence',
+  'sourceCommit', 'artifactSize', 'targetHubSerials', 'minimumPredecessorVersion', 'maximumPredecessorVersion', 'storeWriteCompatibility', 'activation'];
+
+// Only the fields Platform itself reads; the full signed payload is stored verbatim and the Hub re-verifies it.
+export type OfferPayload = { version: number; releaseId: string; releaseVersion: string; attemptId: string; sequence: number; channel: string; targetArch: string;
+  artifactUrl: string; artifactSha256: string; releasedAt: string; expiresAt: string; targetHubSerials: string[] } & Record<string, unknown>;
+export type OfferEnvelope = { payload: OfferPayload; signature: string };
+export type ValidatedOffer = { payload: OfferPayload; signature: string; manifestDigest: string; expiresAt: Date };
+type Db = Prisma.TransactionClient;
+
+function bad(code: string): never { throw new Stage1AuthError(400, code); }
+
+function allowedHosts(): string[] {
+  return String(process.env.DINODIA_OTA_ARTIFACT_HOSTS || '').split(',').map((host) => host.trim().toLowerCase()).filter(Boolean);
+}
+
+/** Platform-side checks on an offer before it is stored. The Hub repeats the security-critical ones. */
+export function validateOfferEnvelope(envelope: unknown, hubSerial: string, now: Date): ValidatedOffer {
+  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)
+    || Object.keys(envelope as object).sort().join('|') !== 'payload|signature') bad('hub_update_offer_envelope_invalid');
+  const { payload, signature } = envelope as OfferEnvelope;
+  if (Buffer.byteLength(JSON.stringify(envelope), 'utf8') > OTA_ENVELOPE_MAX_BYTES) bad('hub_update_offer_envelope_invalid');
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).sort().join('|') !== [...V2_KEYS].sort().join('|')
+    || payload.version !== 2) bad('hub_update_offer_payload_invalid');
+  if (typeof signature !== 'string' || !/^[A-Za-z0-9_-]{80,100}$/.test(signature)) bad('hub_update_offer_signature_invalid');
+  if (!Array.isArray(payload.targetHubSerials) || payload.targetHubSerials.length < 1 || payload.targetHubSerials.length > 100
+    || !payload.targetHubSerials.includes(hubSerial)) bad('hub_update_offer_hub_not_targeted');
+  if (!Number.isSafeInteger(payload.sequence) || payload.sequence < 1) bad('hub_update_offer_payload_invalid');
+  if (typeof payload.releaseId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/.test(payload.releaseId)
+    || typeof payload.attemptId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/.test(payload.attemptId)
+    || typeof payload.releaseVersion !== 'string' || payload.releaseVersion.length > 96) bad('hub_update_offer_payload_invalid');
+  if (typeof payload.artifactSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(payload.artifactSha256)) bad('hub_update_offer_payload_invalid');
+  if (payload.channel !== 'stable' || payload.targetArch !== 'aarch64') bad('hub_update_offer_target_unsupported');
+  let url: URL;
+  try { url = new URL(String(payload.artifactUrl)); } catch { bad('hub_update_offer_artifact_url_invalid'); }
+  const hosts = allowedHosts();
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash || (url.port && url.port !== '443')
+    || !hosts.includes(url.hostname.toLowerCase())) bad('hub_update_offer_artifact_host_not_allowed');
+  if (!url.pathname.endsWith(`/${payload.artifactSha256}.tar.gz`)) bad('hub_update_offer_artifact_url_invalid');
+  const expiresAt = new Date(String(payload.expiresAt));
+  const releasedAt = new Date(String(payload.releasedAt));
+  if (!Number.isFinite(expiresAt.getTime()) || !Number.isFinite(releasedAt.getTime())
+    || expiresAt.getTime() <= now.getTime() || expiresAt.getTime() - releasedAt.getTime() > OTA_MAX_LIFETIME_MS) bad('hub_update_offer_expiry_invalid');
+  const publicKey = String(process.env.DINODIA_OTA_RELEASE_PUBLIC_KEY || '').replaceAll('\\n', '\n');
+  if (publicKey) {
+    let verified = false;
+    try { verified = crypto.verify(null, Buffer.from(canonicalJson(payload), 'utf8'), crypto.createPublicKey(publicKey), Buffer.from(signature, 'base64url')); } catch { verified = false; }
+    if (!verified) bad('hub_update_offer_signature_invalid');
+  }
+  return { payload, signature, manifestDigest: crypto.createHash('sha256').update(canonicalJson(payload)).digest('hex'), expiresAt };
+}
+
+export type OfferInput = { hubInstallationId: string; mode: 'STAGE' | 'ACTIVATE'; envelope: unknown };
+
+export async function createHubUpdateOffer(tx: Db, actor: { id: string; role: string }, input: OfferInput, now = new Date()) {
+  if (!otaOffersEnabled()) throw new Stage1AuthError(503, 'hub_update_offers_disabled');
+  const hub = await tx.hubInstallation.findUnique({ where: { id: input.hubInstallationId }, select: { id: true, homeId: true, serialNumberSnapshot: true, state: true } });
+  if (!hub) throw new Stage1AuthError(404, 'hub_update_hub_unavailable');
+  const offer = validateOfferEnvelope(input.envelope, hub.serialNumberSnapshot, now);
+  const existing = await tx.hubUpdateOffer.findUnique({ where: { hubInstallationId_attemptId: { hubInstallationId: hub.id, attemptId: offer.payload.attemptId } } });
+  if (existing) {
+    if (existing.manifestDigest === offer.manifestDigest) return { offer: summarize(existing), idempotent: true };
+    throw new Stage1AuthError(409, 'hub_update_attempt_reused');
+  }
+  const latest = await tx.hubUpdateOffer.findFirst({ where: { hubInstallationId: hub.id }, orderBy: { sequence: 'desc' }, select: { sequence: true } });
+  if (latest && offer.payload.sequence <= latest.sequence) throw new Stage1AuthError(409, 'hub_update_sequence_not_newer');
+  const live = await tx.hubUpdateOffer.findFirst({ where: { hubInstallationId: hub.id, state: 'OFFERED' }, select: { id: true } });
+  if (live) throw new Stage1AuthError(409, 'hub_update_offer_already_active');
+  const created = await tx.hubUpdateOffer.create({ data: {
+    hubInstallationId: hub.id, releaseId: offer.payload.releaseId, releaseVersion: offer.payload.releaseVersion, attemptId: offer.payload.attemptId,
+    sequence: offer.payload.sequence, mode: input.mode, envelope: { payload: offer.payload, signature: offer.signature } as unknown as Prisma.InputJsonValue, manifestDigest: offer.manifestDigest,
+    artifactSha256: offer.payload.artifactSha256, expiresAt: offer.expiresAt, createdByEmployeeId: actor.id,
+  } });
+  await audit(tx, hub.homeId, actor.id, 'hub_update_offer_created', created.id, { hubInstallationId: hub.id, releaseId: created.releaseId, sequence: created.sequence, mode: created.mode, manifestDigest: created.manifestDigest });
+  return { offer: summarize(created), idempotent: false };
+}
+
+export type OfferAction = 'pause' | 'resume' | 'revoke';
+
+export async function transitionHubUpdateOffer(tx: Db, actor: { id: string; role: string }, offerId: string, action: OfferAction, now = new Date()) {
+  const offer = await tx.hubUpdateOffer.findUnique({ where: { id: offerId }, include: { hubInstallation: { select: { homeId: true } } } });
+  if (!offer) throw new Stage1AuthError(404, 'hub_update_offer_unavailable');
+  const next = action === 'pause' ? 'PAUSED' : action === 'resume' ? 'OFFERED' : 'REVOKED';
+  if (offer.state === next) return { offer: summarize(offer), idempotent: true };
+  const allowed = action === 'pause' ? offer.state === 'OFFERED' : action === 'resume' ? offer.state === 'PAUSED' && offer.expiresAt.getTime() > now.getTime() : offer.state !== 'REVOKED';
+  if (!allowed) throw new Stage1AuthError(409, 'hub_update_offer_transition_invalid');
+  if (next === 'OFFERED') {
+    const live = await tx.hubUpdateOffer.findFirst({ where: { hubInstallationId: offer.hubInstallationId, state: 'OFFERED' }, select: { id: true } });
+    if (live) throw new Stage1AuthError(409, 'hub_update_offer_already_active');
+  }
+  const updated = await tx.hubUpdateOffer.update({ where: { id: offer.id }, data: { state: next, stateChangedAt: now, stateChangedByEmployeeId: actor.id } });
+  await audit(tx, offer.hubInstallation.homeId, actor.id, `hub_update_offer_${action}`, offer.id, { hubInstallationId: offer.hubInstallationId, releaseId: offer.releaseId, from: offer.state, to: next });
+  return { offer: summarize(updated), idempotent: false };
+}
+
+async function audit(tx: Db, homeId: string | null, actorId: string, action: string, targetId: string, metadata: Record<string, unknown>) {
+  await tx.auditEvent.create({ data: { homeId, actorType: 'EMPLOYEE', actorId, category: 'MANAGEMENT', action, targetType: 'HubUpdateOffer', targetId, metadata: metadata as Prisma.InputJsonObject,
+    purgeAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000) } });
+}
+
+type OfferRow = { id: string; hubInstallationId: string; releaseId: string; releaseVersion: string; attemptId: string; sequence: number; mode: string; state: string;
+  manifestDigest: string; artifactSha256: string; expiresAt: Date; createdAt: Date; stateChangedAt: Date; firstOfferedAt: Date | null; lastOfferedAt: Date | null; offerCount: number };
+function summarize(offer: OfferRow) {
+  return { id: offer.id, hubInstallationId: offer.hubInstallationId, releaseId: offer.releaseId, releaseVersion: offer.releaseVersion, attemptId: offer.attemptId,
+    sequence: offer.sequence, mode: offer.mode, state: offer.state, manifestDigest: offer.manifestDigest, artifactSha256: offer.artifactSha256,
+    expiresAt: offer.expiresAt.toISOString(), createdAt: offer.createdAt.toISOString(), stateChangedAt: offer.stateChangedAt.toISOString(),
+    firstOfferedAt: offer.firstOfferedAt ? offer.firstOfferedAt.toISOString() : null, lastOfferedAt: offer.lastOfferedAt ? offer.lastOfferedAt.toISOString() : null, offerCount: offer.offerCount };
+}
+
+/**
+ * The offer to attach to ONE Hub's authenticated poll, or null. Cheap by design: one indexed read,
+ * and a bounded write at most every five minutes per offer. Eligibility is stable Hub identity,
+ * an OFFERED (not paused/revoked) offer that has not expired, and a Hub that reported trust ready.
+ */
+export async function selectOfferForHub(db: Db, hub: { id: string }, now = new Date()) {
+  if (!otaOffersEnabled()) return null;
+  const offer = await db.hubUpdateOffer.findFirst({ where: { hubInstallationId: hub.id, state: 'OFFERED', expiresAt: { gt: now } }, orderBy: { sequence: 'desc' } });
+  if (!offer) return null; // the common case: one indexed read, no write
+  const trust = await db.hubInstallation.findUnique({ where: { id: hub.id }, select: { updaterTrustState: true, updatePhase: true, updateReleaseId: true, updateAttemptId: true, activeReleaseVersion: true } });
+  if (!trust || String(trust.updaterTrustState || '').toUpperCase() !== 'READY') return null;
+  // Once the Hub reports this exact release active there is nothing left to offer: stop the
+  // per-poll bandwidth and the bounded offer-bookkeeping writes.
+  if (trust.updatePhase === 'active' && trust.updateReleaseId === offer.releaseId && trust.activeReleaseVersion === offer.releaseVersion
+    && typeof trust.updateAttemptId === 'string' && (trust.updateAttemptId === offer.attemptId || trust.updateAttemptId.startsWith(`${offer.attemptId}-r`))) return null;
+  if (!offer.lastOfferedAt || now.getTime() - offer.lastOfferedAt.getTime() >= OTA_OFFER_WRITE_INTERVAL_MS) {
+    await db.hubUpdateOffer.update({ where: { id: offer.id }, data: { lastOfferedAt: now, offerCount: { increment: 1 }, ...(offer.firstOfferedAt ? {} : { firstOfferedAt: now }) } });
+  }
+  return { offerId: offer.id, mode: offer.mode === 'ACTIVATE' ? 'activate' : 'stage', envelope: offer.envelope };
+}
+
+export type Progress = 'PAUSED' | 'REVOKED' | 'EXPIRED' | 'OFFERED' | 'DOWNLOADED' | 'DEFERRED' | 'INSTALLING' | 'LOCALLY_HEALTHY' | 'CLOUD_CONFIRMED'
+  | 'ROLLED_BACK' | 'MANUAL_RECOVERY' | 'FAILED' | 'STALE_UNKNOWN';
+
+type HubStatus = { updatePhase: string; updateReleaseId: string | null; updateAttemptId: string | null; activeReleaseVersion: string | null; updateResultCode: string | null;
+  updateStatusAt: Date | null; updateBusy: boolean; lastSuccessfulSyncAt: Date | null };
+
+/**
+ * Honest per-Hub progress. A stale report is never read as proof of anything, and "locally
+ * healthy" (the Hub says its new build is serving) stays distinct from "cloud confirmed" (the
+ * Hub then completed an authenticated sync after the install).
+ */
+export function classifyProgress(offer: { state: string; releaseId: string; releaseVersion: string; attemptId: string; expiresAt: Date; lastOfferedAt: Date | null }, hub: HubStatus, now = new Date()): Progress {
+  if (offer.state === 'REVOKED') return 'REVOKED';
+  // A resumed transfer is reported by the Hub as "<attemptId>-r<n>" (see the Hub executor).
+  const mine = hub.updateReleaseId === offer.releaseId && typeof hub.updateAttemptId === 'string'
+    && (hub.updateAttemptId === offer.attemptId || (hub.updateAttemptId.startsWith(`${offer.attemptId}-r`) && /^\d{1,3}$/.test(hub.updateAttemptId.slice(offer.attemptId.length + 2))));
+  const fresh = hub.updateStatusAt && now.getTime() - hub.updateStatusAt.getTime() <= OTA_STATUS_STALE_MS;
+  const code = String(hub.updateResultCode || '');
+  if (mine) {
+    if (hub.updatePhase === 'active' && hub.activeReleaseVersion === offer.releaseVersion) {
+      return hub.lastSuccessfulSyncAt && hub.updateStatusAt && hub.lastSuccessfulSyncAt.getTime() > hub.updateStatusAt.getTime() ? 'CLOUD_CONFIRMED' : (fresh ? 'LOCALLY_HEALTHY' : 'STALE_UNKNOWN');
+    }
+    if (code === 'ROLLBACK_BLOCKED_STORE_INCOMPATIBLE') return 'MANUAL_RECOVERY';
+    if (hub.updatePhase === 'rolled_back') return 'ROLLED_BACK';
+    if (hub.updatePhase === 'failed') return 'FAILED';
+    if (code.startsWith('DEFERRED_')) return fresh ? 'DEFERRED' : 'STALE_UNKNOWN';
+    if (hub.updatePhase === 'staged') return fresh ? 'DOWNLOADED' : 'STALE_UNKNOWN';
+    if (['maintenance', 'activating', 'health_check'].includes(hub.updatePhase)) return fresh ? 'INSTALLING' : 'STALE_UNKNOWN';
+    if (['downloading', 'verifying'].includes(hub.updatePhase)) return fresh ? 'INSTALLING' : 'STALE_UNKNOWN';
+  }
+  if (offer.state === 'PAUSED') return 'PAUSED';
+  if (offer.expiresAt.getTime() <= now.getTime()) return 'EXPIRED';
+  return 'OFFERED';
+}

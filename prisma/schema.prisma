@@ -983,6 +983,7 @@ model HubInstallation {
   updateResultCode                 String?                  @db.VarChar(96)
   updateStatusAt                   DateTime?
   updateBusy                       Boolean                  @default(false)
+  updateOffers                     HubUpdateOffer[]
   cleanupState                     String?                  @db.VarChar(80)
   cleanupGeneration                Int                      @default(0)
   permanentResolverHash            String?                  @unique @db.VarChar(128)
@@ -2662,4 +2663,35 @@ model NativeTenantDeviceRecovery {
 
   @@unique([deviceId, replacementHubId])
   @@index([ownerMembershipId, recommissionExpiresAt])
+}
+
+// OTA: a signed, immutable release offer for ONE enrolled Hub. The envelope is signed on the
+// owner's Mac and is verified independently by the Hub; this row only decides whether the
+// Hub is currently allowed to be shown it. Offers are never edited, only paused/revoked.
+model HubUpdateOffer {
+  id                       String   @id @default(uuid()) @db.Uuid
+  hubInstallationId        String   @db.Uuid
+  releaseId                String   @db.VarChar(96)
+  releaseVersion           String   @db.VarChar(96)
+  attemptId                String   @db.VarChar(96)
+  sequence                 Int
+  mode                     String   @db.VarChar(16)
+  state                    String   @default("OFFERED") @db.VarChar(16)
+  envelope                 Json
+  manifestDigest           String   @db.VarChar(64)
+  artifactSha256           String   @db.VarChar(64)
+  expiresAt                DateTime
+  createdByEmployeeId      String   @db.Uuid
+  createdAt                DateTime @default(now())
+  stateChangedAt           DateTime @default(now())
+  stateChangedByEmployeeId String?  @db.Uuid
+  firstOfferedAt           DateTime?
+  lastOfferedAt            DateTime?
+  offerCount               Int      @default(0)
+
+  hubInstallation HubInstallation @relation(fields: [hubInstallationId], references: [id], onDelete: Cascade)
+
+  @@unique([hubInstallationId, attemptId])
+  @@index([hubInstallationId, state, expiresAt])
+  @@index([createdAt])
 }
