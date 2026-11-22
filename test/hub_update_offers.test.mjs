@@ -123,7 +123,7 @@ test('pause, resume and revoke follow a closed state machine and are audited', a
   await withEnv(ON, async () => {
     const db = fakeDb();
     const { offer } = await lib.createHubUpdateOffer(db, EMPLOYEE, { hubInstallationId: HUB.id, mode: 'ACTIVATE', envelope: envelope() }, NOW);
-    assert.equal((await lib.selectOfferForHub(db, HUB, NOW)).activationDeadlineMs, NOW.getTime() + 20_000);
+    assert.equal((await lib.selectOfferForHub(db, HUB, NOW)).activationLeaseMs, 20_000);
     const step = (action) => lib.transitionHubUpdateOffer(db, EMPLOYEE, offer.id, action, NOW);
     assert.equal((await step('pause')).offer.state, 'PAUSED');
     assert.equal((await step('pause')).idempotent, true);
@@ -136,14 +136,27 @@ test('pause, resume and revoke follow a closed state machine and are audited', a
   });
 });
 
+test('a stop committed during offer lookup prevents lease issuance', async () => {
+  await withEnv(ON, async () => {
+    const db = fakeDb();
+    const { offer } = await lib.createHubUpdateOffer(db, EMPLOYEE, { hubInstallationId: HUB.id, mode: 'ACTIVATE', envelope: envelope() }, NOW);
+    const lookup = db.hubInstallation.findUnique;
+    db.hubInstallation.findUnique = async (...args) => {
+      await lib.transitionHubUpdateOffer(db, EMPLOYEE, offer.id, 'pause', NOW);
+      return lookup(...args);
+    };
+    assert.equal(await lib.selectOfferForHub(db, HUB, NOW), null);
+  });
+});
+
 test('an offer reaches only a ready, targeted Hub; writes are bounded; expiry and non-ready trust stop it', async () => {
   await withEnv(ON, async () => {
     const db = fakeDb();
     await lib.createHubUpdateOffer(db, EMPLOYEE, { hubInstallationId: HUB.id, mode: 'STAGE', envelope: envelope() }, NOW);
     const first = await lib.selectOfferForHub(db, HUB, NOW);
     assert.equal(first.mode, 'stage');
-    assert.equal(first.activationDeadlineMs, null);
-    assert.deepEqual(Object.keys(first).sort(), ['activationDeadlineMs', 'envelope', 'mode', 'offerId']);
+    assert.equal(first.activationLeaseMs, null);
+    assert.deepEqual(Object.keys(first).sort(), ['activationLeaseMs', 'envelope', 'mode', 'offerId']);
     assert.equal(db.writes.length, 1);
     await lib.selectOfferForHub(db, HUB, new Date(NOW.getTime() + 60_000));
     assert.equal(db.writes.length, 1, 'a poll a minute later writes nothing');

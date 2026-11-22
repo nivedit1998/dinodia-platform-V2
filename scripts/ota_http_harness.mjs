@@ -205,7 +205,7 @@ const hubVerifies = (envelope, serial = HUB) => verifyReleaseManifest(envelope, 
     assert.ok(result.updateOffer, 'offer present'); assert.equal(result.updateOffer.mode, 'activate');
     assert.equal(newHub.pairing.relayUpdateOffer(result.updateOffer, { busy: false }), true);
     await sleep(100);
-    assert.equal(newHub.applied.length, 1); assert.equal(newHub.applied[0].authorization, 'current');
+    assert.equal(newHub.applied.length, 1); assert.ok(Number.isSafeInteger(newHub.applied[0].authorization));
     const verified = hubVerifies(newHub.applied[0].envelope);
     assert.equal(verified.ok, true, verified.code);
     assert.equal(hubVerifies(newHub.applied[0].envelope, 'ANOTHER-HUB').code, 'HUB_NOT_AUTHORIZED');
