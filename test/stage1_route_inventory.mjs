@@ -6,6 +6,8 @@ export const stage1RouteInventory = [
   ['GET', '/api/v2/homes/:homeId/room-plaque-requests', 'customer'],
   ['POST', '/api/v2/homes/:homeId/room-plaque-requests', 'customer'],
   ['POST', '/api/v2/homes/:homeId/room-plaque-requests/:requestId/cancel', 'customer'],
+  ['GET', '/api/company/hubs', 'employee'],
+  ['GET', '/api/company/hubs/:hubId', 'employee'],
   ['GET', '/api/company/room-plaque-requests', 'employee'],
   ['GET', '/api/company/room-plaque-requests/:requestId', 'employee'],
   ['POST', '/api/company/room-plaque-requests/:requestId/transition', 'employee'],

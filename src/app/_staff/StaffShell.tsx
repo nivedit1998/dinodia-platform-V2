@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { StaffProvider, useStaff } from "./StaffProvider";
 import { Button, LinkButton, Notice } from "./ui";
 import { formatDateTime, formatRemaining, isPrivileged, loginPathFor, roleLabel } from "./portalCore";
+import { canViewHubInventory } from "../../lib/companyHubInventoryCore";
 
 type NavItem = { href: string; label: string; match: (path: string) => boolean; visible: (role: string | null) => boolean };
 
@@ -15,6 +16,7 @@ const NAV: NavItem[] = [
   { href: "/installer", label: "Assigned work", match: (p) => p === "/installer" || p.startsWith("/installer/provision"), visible: () => true },
   { href: "/installer/installation-requests", label: "Installation requests", match: (p) => p.startsWith("/installer/installation-requests"), visible: () => true },
   { href: "/installer/home-support", label: "Support access", match: (p) => p.startsWith("/installer/home-support"), visible: () => true },
+  { href: "/installer/hubs", label: "Hubs", match: (p) => p.startsWith("/installer/hubs"), visible: (role) => canViewHubInventory(role) },
   { href: "/installer/room-plaque-requests", label: "Room plaques", match: (p) => p.startsWith("/installer/room-plaque-requests"), visible: (role) => isPrivileged(role) },
   { href: "/installer/claim-recovery", label: "QR recovery", match: (p) => p.startsWith("/installer/claim-recovery"), visible: (role) => isPrivileged(role) || role === "INSTALLER" },
 ];

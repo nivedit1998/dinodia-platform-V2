@@ -3,6 +3,7 @@
 import { Badge, KeyValues, Notice } from "../../_staff/ui";
 import { formatDateTime, formatRelative, titleCase } from "../../_staff/portalCore";
 import type { Tone } from "../../_staff/portalCore";
+import { formatHubOsVersion } from "../../../lib/hubOsVersion";
 
 export type OperatorCredential = {
   version: number; state: string; issuedAt: string; deliveredAt: string | null; acknowledgedAt: string | null; activatedAt: string | null; graceUntil: string | null; revokedAt: string | null;
@@ -32,8 +33,8 @@ function Group({ title, tone, status, children }: { title: string; tone: Tone; s
 export function HubHealthPanel({ status, now }: { status: HubSyncStatus; now: number }) {
   const { heartbeat, sync, update, incidents } = status;
   const reportedVersion = update.activeReleaseVersion;
-  const displayVersion = reportedVersion === "2.0.2" ? "Dinodia OS 1.0.1"
-    : reportedVersion === "2.0.1" ? "Dinodia OS 1.0" : reportedVersion;
+  const osVersion = formatHubOsVersion(reportedVersion);
+  const displayVersion = osVersion.reported ? osVersion.display : null;
   const queueKnown = sync.statusState === "FRESH";
   const queueStale = sync.statusState === "STALE";
   const queueTone: Tone = sync.statusState === "UNKNOWN" ? "neutral" : queueStale ? "warning" : sync.criticalBacklog || sync.gapDetected ? "danger" : (sync.queueDepth ?? 0) > 0 ? "info" : "success";

@@ -192,3 +192,23 @@ a, button { -webkit-tap-highlight-color: transparent; }
 .dn-overview-card h3 { display: flex; justify-content: space-between; gap: 12px; margin: 0 0 6px; }
 .dn-overview-card p { color: var(--muted); margin: 0; }
 @media (max-width: 1080px) { .dn-shell-bar { flex-wrap: wrap; } .dn-nav { order: 3; width: 100%; margin-left: 0; flex-wrap: wrap; } }
+
+/* Company Portal: Hubs inventory (read-only fleet view) */
+.dn-hub-filters { display: grid; gap: 12px; grid-template-columns: 1fr; align-items: end; margin: 0 0 16px; }
+.dn-hub-filter-actions { align-self: end; }
+@media (min-width: 900px) { .dn-hub-filters { grid-template-columns: minmax(220px, 2fr) minmax(180px, 1fr) minmax(160px, 1fr) auto; } }
+.dn-hub-link { font-weight: 700; color: var(--text); text-decoration: underline; text-underline-offset: 3px; word-break: break-all; }
+.dn-hub-link:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.dn-hub-h2 { margin: 0 0 4px; font-size: 18px; }
+.dn-hub-table-wrap { display: none; }
+.dn-hub-cards { display: grid; }
+.dn-hub-pager { justify-content: space-between; margin-top: 16px; }
+@media (min-width: 900px) {
+  .dn-hub-table-wrap { display: block; overflow-x: auto; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
+  .dn-hub-cards { display: none; }
+  .dn-hub-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .dn-hub-table th { text-align: left; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: 12px 14px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  .dn-hub-table td { padding: 14px; vertical-align: top; border-bottom: 1px solid var(--border); }
+  .dn-hub-table tbody tr:last-child td { border-bottom: 0; }
+  .dn-hub-table tbody tr:hover { background: var(--surface-2); }
+}

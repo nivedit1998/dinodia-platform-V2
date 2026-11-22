@@ -16,6 +16,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { seedHubInventory } from './hub_inventory_fixture.mjs';
 
 const scriptRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // PORTAL_FIXTURE_ROOT lets the same database and keys serve another checkout (for example the base commit).
@@ -164,7 +165,8 @@ async function seed(s) {
     await plaque('PLQ-FIXT-0003', homeA, [areaA2], 'REQUESTED', 'Synthetic order that is on hold.');
     const sessionless = { cxo, ops, inst1, inst2, support };
     const ids = Object.fromEntries(Object.entries(sessionless).map(([k, v]) => [k, v.id]));
-    return { employees: ids, homes: { A: homeA.id, B: homeB.id, C: homeC.id, D: homeD.id }, hubs: { A: hubA.id, B: hubB.id }, work: { w1: w1.id, w2: w2.id, w3: w3.id }, pairingCode: 'FIXTURE-PAIR-CODE-1' };
+    const inventory = await seedHubInventory({ prisma, encryptionPublicKey: HUB_ENCRYPTION_PUBLIC });
+    return { inventory, employees: ids, homes: { A: homeA.id, B: homeB.id, C: homeC.id, D: homeD.id }, hubs: { A: hubA.id, B: hubB.id }, work: { w1: w1.id, w2: w2.id, w3: w3.id }, pairingCode: 'FIXTURE-PAIR-CODE-1' };
   } finally { await prisma.$disconnect(); }
 }
 
