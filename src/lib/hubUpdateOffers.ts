@@ -116,7 +116,18 @@ export async function transitionHubUpdateOffer(tx: Db, actor: { id: string; role
     const live = await tx.hubUpdateOffer.findFirst({ where: { hubInstallationId: offer.hubInstallationId, state: 'OFFERED' }, select: { id: true } });
     if (live) throw new Stage1AuthError(409, 'hub_update_offer_already_active');
   }
-  const updated = await tx.hubUpdateOffer.update({ where: { id: offer.id }, data: { state: next, stateChangedAt: now, stateChangedByEmployeeId: actor.id } });
+  let updated;
+  try {
+    updated = await tx.hubUpdateOffer.update({
+      where: { id: offer.id, state: offer.state },
+      data: { state: next, stateChangedAt: now, stateChangedByEmployeeId: actor.id },
+    });
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2025') {
+      throw new Stage1AuthError(409, 'hub_update_offer_transition_conflict');
+    }
+    throw error;
+  }
   await audit(tx, offer.hubInstallation.homeId, actor.id, `hub_update_offer_${action}`, offer.id, { hubInstallationId: offer.hubInstallationId, releaseId: offer.releaseId, from: offer.state, to: next });
   return { offer: summarize(updated), idempotent: false };
 }
