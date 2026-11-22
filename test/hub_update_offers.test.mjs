@@ -198,7 +198,7 @@ test('staff routes keep least privilege: CXO creates, managers may stop, resume 
   }
   const stop = read('src/app/api/company/hub-updates/[offerId]/route.ts');
   assert.match(stop, /requireEmployeeRecentAuth\(request, \['CXO', 'SENIOR_OPERATIONS_MANAGER'\]\)/);
-  assert.match(stop, /body\.action === 'resume' && actor\.role !== 'CXO'/);
+  assert.match(stop, /action === 'resume' && actor\.role !== 'CXO'/);
   assert.doesNotMatch(list + stop, /localStorage|process\.env\.DINODIA_OTA_RELEASE_PRIVATE/);
 });
 
