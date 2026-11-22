@@ -50,6 +50,9 @@ export function validateOfferEnvelope(envelope: unknown, hubSerial: string, now:
   if (typeof signature !== 'string' || !/^[A-Za-z0-9_-]{80,100}$/.test(signature)) bad('hub_update_offer_signature_invalid');
   if (!Array.isArray(payload.targetHubSerials) || payload.targetHubSerials.length < 1 || payload.targetHubSerials.length > 100
     || !payload.targetHubSerials.includes(hubSerial)) bad('hub_update_offer_hub_not_targeted');
+  // The pilot targets one Hub (D29). Widening is a separate, explicitly approved step.
+  const maxHubs = Math.max(1, Number(process.env.DINODIA_OTA_MAX_TARGET_HUBS || 1) || 1);
+  if (payload.targetHubSerials.length > maxHubs) bad('hub_update_offer_too_many_hubs');
   if (!Number.isSafeInteger(payload.sequence) || payload.sequence < 1) bad('hub_update_offer_payload_invalid');
   if (typeof payload.releaseId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/.test(payload.releaseId)
     || typeof payload.attemptId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/.test(payload.attemptId)
@@ -186,4 +189,14 @@ export function classifyProgress(offer: { state: string; releaseId: string; rele
   if (offer.state === 'PAUSED') return 'PAUSED';
   if (offer.expiresAt.getTime() <= now.getTime()) return 'EXPIRED';
   return 'OFFERED';
+}
+
+/** The exact target Hub, release and window an approver must be shown before an offer exists or is resumed. */
+export function approvalSummary(offer: { releaseId: string; releaseVersion: string; sequence: number; mode: string; expiresAt: Date; manifestDigest: string; envelope: unknown }) {
+  const payload = ((offer.envelope as { payload?: Record<string, unknown> } | null)?.payload ?? {}) as Record<string, unknown>;
+  const activation = (payload.activation ?? {}) as { notBefore?: string; window?: { timeZone: string; startMinute: number; endMinute: number } | null };
+  const hhmm = (minutes: number) => `${String(Math.floor(minutes / 60) % 24).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+  const window = activation.window ? `${activation.window.timeZone} ${hhmm(activation.window.startMinute)}-${hhmm(activation.window.endMinute)}` : 'ANY TIME (no window)';
+  return { targetHubSerials: payload.targetHubSerials ?? [], releaseId: offer.releaseId, releaseVersion: offer.releaseVersion, sequence: offer.sequence, mode: offer.mode,
+    installWindow: window, notBefore: activation.notBefore ?? null, offerValidUntil: offer.expiresAt.toISOString(), manifestDigest: offer.manifestDigest };
 }
