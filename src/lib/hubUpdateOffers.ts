@@ -153,7 +153,7 @@ export async function selectOfferForHub(db: Db, hub: { id: string }, now = new D
   if (!offer.lastOfferedAt || now.getTime() - offer.lastOfferedAt.getTime() >= OTA_OFFER_WRITE_INTERVAL_MS) {
     await db.hubUpdateOffer.update({ where: { id: offer.id }, data: { lastOfferedAt: now, offerCount: { increment: 1 }, ...(offer.firstOfferedAt ? {} : { firstOfferedAt: now }) } });
   }
-  return { offerId: offer.id, mode: offer.mode === 'ACTIVATE' ? 'activate' : 'stage', envelope: offer.envelope };
+  return { offerId: offer.id, mode: offer.mode === 'ACTIVATE' ? 'activate' : 'stage', envelope: offer.envelope, activationDeadlineMs: offer.mode === 'ACTIVATE' ? Math.min(now.getTime() + 20_000, offer.expiresAt.getTime()) : null };
 }
 
 export type Progress = 'PAUSED' | 'REVOKED' | 'EXPIRED' | 'OFFERED' | 'DOWNLOADED' | 'DEFERRED' | 'INSTALLING' | 'LOCALLY_HEALTHY' | 'CLOUD_CONFIRMED'
