@@ -5,6 +5,7 @@ import { authErrorResponse } from '@/lib/stage1Auth';
 import { authenticateHub } from '@/lib/stage1HubAuth';
 import { resolveNativeInstallationSyncMode } from '@/lib/nativeInstallationSyncMode';
 import { recordUniversalAnalyticsCompatibility, universalAnalyticsEnabled } from '@/lib/universalAnalyticsCompatibility';
+import { otaOffersEnabled, selectOfferForHub } from '@/lib/hubUpdateOffers';
 
 export const dynamic = 'force-dynamic';
 
@@ -88,6 +89,8 @@ export async function POST(request: Request) {
       const payload = { version: 1, id: row.id, customerAccountId: offlineAccountByMembership.get(row.membershipId) ?? '', trustedDeviceId: row.trustedDeviceId, membershipId: row.membershipId, homeId: row.homeId, hubInstallId: row.hubInstallationId, publicKey: row.publicKey, areaIds: row.areaIds, scope: row.scopes, householdRole: 'TENANT', policyRevision: row.policyRevision, issuedAt: row.issuedAt.getTime(), revokedAt: row.revokedAt?.getTime() ?? null, revokeReason: row.revokeReason ?? null };
       return { payload, signature: signEnvelope(payload) };
     });
-    return NextResponse.json({ ok: true, hubInstallId: hub.installation.id, homeId: hub.installation.homeId, latestVersion: latest._max.version ?? 0, operatorCredentialDelivery: delivery, operatorCredentialStates, offlineAuthorisations, areaBindings, policyRevision: hub.installation.accessPolicyRevision, installationSyncMode, ...(homeCleanup ? { homeCleanup } : {}), syncStreamId: syncInstallation?.syncStreamId ?? null, syncAcceptedSequence: Number(syncInstallation?.syncAcceptedSequence ?? 0), cloudConfigurationRevision: Number(syncInstallation?.cloudConfigurationRevision ?? 0), acknowledgedCloudRevision: Number(syncInstallation?.acknowledgedCloudRevision ?? 0) }, { headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' } });
+    // OTA: a bounded signed offer for this Hub only; absent (and zero queries) unless the flag is on.
+    const updateOffer = otaOffersEnabled() ? await selectOfferForHub(prisma, { id: hub.installation.id }, now).catch(() => null) : null;
+    return NextResponse.json({ ok: true, ...(updateOffer ? { updateOffer } : {}), hubInstallId: hub.installation.id, homeId: hub.installation.homeId, latestVersion: latest._max.version ?? 0, operatorCredentialDelivery: delivery, operatorCredentialStates, offlineAuthorisations, areaBindings, policyRevision: hub.installation.accessPolicyRevision, installationSyncMode, ...(homeCleanup ? { homeCleanup } : {}), syncStreamId: syncInstallation?.syncStreamId ?? null, syncAcceptedSequence: Number(syncInstallation?.syncAcceptedSequence ?? 0), cloudConfigurationRevision: Number(syncInstallation?.cloudConfigurationRevision ?? 0), acknowledgedCloudRevision: Number(syncInstallation?.acknowledgedCloudRevision ?? 0) }, { headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' } });
   } catch (error) { return authErrorResponse(error); }
 }
