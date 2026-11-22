@@ -79,6 +79,7 @@ test('envelope validation rejects every unsafe or mis-targeted offer before it c
       hub_update_offer_payload_invalid: [envelope({ version: 1 }), envelope({ command: 'reboot' }), envelope({ sequence: 0 }), envelope({ releaseId: '../x' }), envelope({ artifactSha256: 'z' })],
       hub_update_offer_signature_invalid: [{ payload: envelope().payload, signature: 'short' }],
       hub_update_offer_hub_not_targeted: [envelope({ targetHubSerials: ['PI-OTHER'] }), envelope({ targetHubSerials: [] })],
+      hub_update_offer_too_many_hubs: [envelope({ targetHubSerials: ['PI-1', 'PI-2'] })],
       hub_update_offer_target_unsupported: [envelope({ channel: 'beta' }), envelope({ targetArch: 'x86_64' })],
       hub_update_offer_artifact_host_not_allowed: [envelope({ artifactUrl: `https://evil.example.invalid/blobs/${'a'.repeat(64)}.tar.gz` }), envelope({ artifactUrl: `http://releases.example.invalid/blobs/${'a'.repeat(64)}.tar.gz` }), envelope({ artifactUrl: `https://releases.example.invalid:8443/blobs/${'a'.repeat(64)}.tar.gz` })],
       hub_update_offer_artifact_url_invalid: [envelope({ artifactUrl: 'nonsense' }), envelope({ artifactUrl: 'https://releases.example.invalid/blobs/other.tar.gz' })],
@@ -95,7 +96,7 @@ test('when a release public key is configured Platform also refuses an offer who
   await withEnv({ ...ON, DINODIA_OTA_RELEASE_PUBLIC_KEY: pem }, () => {
     assert.doesNotThrow(() => lib.validateOfferEnvelope(envelope(), 'PI-1', NOW));
     assert.throws(() => lib.validateOfferEnvelope(envelope({}, false), 'PI-1', NOW), { code: 'hub_update_offer_signature_invalid' });
-    const tampered = envelope(); tampered.payload.targetHubSerials = ['PI-1', 'PI-2'];
+    const tampered = envelope(); tampered.payload.releaseVersion = '9.9.9';
     assert.throws(() => lib.validateOfferEnvelope(tampered, 'PI-1', NOW), { code: 'hub_update_offer_signature_invalid' });
   });
 });
@@ -200,6 +201,14 @@ test('staff routes keep least privilege: CXO creates, managers may stop, resume 
   assert.match(stop, /requireEmployeeRecentAuth\(request, \['CXO', 'SENIOR_OPERATIONS_MANAGER'\]\)/);
   assert.match(stop, /action === 'resume' && actor\.role !== 'CXO'/);
   assert.doesNotMatch(list + stop, /localStorage|process\.env\.DINODIA_OTA_RELEASE_PRIVATE/);
+});
+
+test('the approval summary names the exact Hub, release and window', () => {
+  const summary = lib.approvalSummary({ releaseId: 'native-v2-abc', releaseVersion: '2.1.0', sequence: 1, mode: 'ACTIVATE', expiresAt: new Date('2026-11-23T11:00:00Z'), manifestDigest: 'd'.repeat(64),
+    envelope: envelope({ activation: { notBefore: '2026-11-22T11:00:00Z', jitterSeconds: 0, window: { timeZone: 'Europe/London', startMinute: 60, endMinute: 240 } } }) });
+  assert.deepEqual(summary.targetHubSerials, ['PI-1']);
+  assert.equal(summary.installWindow, 'Europe/London 01:00-04:00');
+  assert.equal(lib.approvalSummary({ ...summary, expiresAt: NOW, envelope: envelope() }).installWindow, 'Europe/London 01:00-04:00'.replace(/.*/, 'ANY TIME (no window)'));
 });
 
 test('the Hub update.status contract is untouched and the migration is purely additive', () => {

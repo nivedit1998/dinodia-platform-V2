@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { authErrorResponse, requireEmployee, requireEmployeeRecentAuth, Stage1AuthError } from '@/lib/stage1Auth';
-import { classifyProgress, createHubUpdateOffer, otaOffersEnabled, type OfferInput } from '@/lib/hubUpdateOffers';
+import { approvalSummary, classifyProgress, createHubUpdateOffer, otaOffersEnabled, type OfferInput } from '@/lib/hubUpdateOffers';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -22,6 +22,7 @@ export async function GET(request: Request) {
       id: row.id, hubInstallationId: row.hubInstallationId, hubSerial: row.hubInstallation.serialNumberSnapshot, releaseId: row.releaseId, releaseVersion: row.releaseVersion,
       sequence: row.sequence, mode: row.mode, state: row.state, manifestDigest: row.manifestDigest, expiresAt: row.expiresAt.toISOString(),
       createdAt: row.createdAt.toISOString(), createdByEmployeeId: row.createdByEmployeeId, lastOfferedAt: row.lastOfferedAt ? row.lastOfferedAt.toISOString() : null, offerCount: row.offerCount,
+      approval: approvalSummary(row),
       progress: classifyProgress(row, row.hubInstallation, now),
       hub: { trustState: row.hubInstallation.updaterTrustState, activeReleaseVersion: row.hubInstallation.activeReleaseVersion, lastSeenAt: row.hubInstallation.lastSeenAt ? row.hubInstallation.lastSeenAt.toISOString() : null,
         updateStatusAt: row.hubInstallation.updateStatusAt ? row.hubInstallation.updateStatusAt.toISOString() : null },
