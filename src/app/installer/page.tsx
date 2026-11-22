@@ -39,6 +39,7 @@ type HubSyncStatus = {
 function formatHubOsVersion(version: string | null): string {
   if (!version) return "Not reported";
   // The first public OTA release has a separate internal version for upgrade ordering.
+  if (version === "2.0.2") return "Dinodia OS 1.0.1 (internal 2.0.2)";
   return version === "2.0.1" ? "Dinodia OS 1.0 (internal 2.0.1)" : version;
 }
 
