@@ -53,7 +53,7 @@ function fakeDb(seed = []) {
         return found[0] || null;
       },
       create: async ({ data }) => { counter += 1; const row = { id: `offer-${counter}`, createdAt: NOW, stateChangedAt: NOW, firstOfferedAt: null, lastOfferedAt: null, offerCount: 0, state: 'OFFERED', ...data }; rows.push(row); return row; },
-      update: async ({ where, data }) => { const row = rows.find((r) => r.id === where.id); writes.push(data); for (const [k, v] of Object.entries(data)) { if (v && typeof v === 'object' && 'increment' in v) row[k] += v.increment; else row[k] = v; } return row; },
+      update: async ({ where, data }) => { const row = rows.find((r) => r.id === where.id); if (where.state && row.state !== where.state) throw Object.assign(new Error('offer changed'), { code: 'P2025' }); writes.push(data); for (const [k, v] of Object.entries(data)) { if (v && typeof v === 'object' && 'increment' in v) row[k] += v.increment; else row[k] = v; } return row; },
     },
     auditEvent: { create: async ({ data }) => { audits.push(data); } },
   };
@@ -133,6 +133,22 @@ test('pause, resume and revoke follow a closed state machine and are audited', a
     await assert.rejects(() => step('resume'), { code: 'hub_update_offer_transition_invalid' });
     assert.deepEqual(db.audits.map((entry) => entry.action), ['hub_update_offer_created', 'hub_update_offer_pause', 'hub_update_offer_resume', 'hub_update_offer_revoke']);
     await assert.rejects(() => lib.transitionHubUpdateOffer(db, EMPLOYEE, 'missing', 'pause', NOW), { code: 'hub_update_offer_unavailable' });
+  });
+});
+
+test('a stale pause cannot overwrite a committed revoke', async () => {
+  await withEnv(ON, async () => {
+    const db = fakeDb();
+    const { offer } = await lib.createHubUpdateOffer(db, EMPLOYEE, { hubInstallationId: HUB.id, mode: 'ACTIVATE', envelope: envelope() }, NOW);
+    const update = db.hubUpdateOffer.update;
+    db.hubUpdateOffer.update = async (input) => {
+      db.rows[0].state = 'REVOKED';
+      return update(input);
+    };
+    await assert.rejects(() => lib.transitionHubUpdateOffer(db, EMPLOYEE, offer.id, 'pause', NOW),
+      { code: 'hub_update_offer_transition_conflict' });
+    assert.equal(db.rows[0].state, 'REVOKED');
+    assert.equal(await lib.selectOfferForHub(db, HUB, NOW), null);
   });
 });
 
