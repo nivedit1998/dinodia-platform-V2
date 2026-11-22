@@ -153,7 +153,12 @@ export async function selectOfferForHub(db: Db, hub: { id: string }, now = new D
   if (!offer.lastOfferedAt || now.getTime() - offer.lastOfferedAt.getTime() >= OTA_OFFER_WRITE_INTERVAL_MS) {
     await db.hubUpdateOffer.update({ where: { id: offer.id }, data: { lastOfferedAt: now, offerCount: { increment: 1 }, ...(offer.firstOfferedAt ? {} : { firstOfferedAt: now }) } });
   }
-  return { offerId: offer.id, mode: offer.mode === 'ACTIVATE' ? 'activate' : 'stage', envelope: offer.envelope, activationDeadlineMs: offer.mode === 'ACTIVATE' ? Math.min(now.getTime() + 20_000, offer.expiresAt.getTime()) : null };
+  // This final conditional read is the issuance point. An overlapping stop wins
+  // if committed before this read. An already issued lease retains its original deadline.
+  if (offer.mode === 'ACTIVATE' && !await db.hubUpdateOffer.findFirst({
+    where: { id: offer.id, hubInstallationId: hub.id, state: 'OFFERED', expiresAt: { gt: now } },
+  })) return null;
+  return { offerId: offer.id, mode: offer.mode === 'ACTIVATE' ? 'activate' : 'stage', envelope: offer.envelope, activationLeaseMs: offer.mode === 'ACTIVATE' ? Math.min(20_000, offer.expiresAt.getTime() - now.getTime()) : null };
 }
 
 export type Progress = 'PAUSED' | 'REVOKED' | 'EXPIRED' | 'OFFERED' | 'DOWNLOADED' | 'DEFERRED' | 'INSTALLING' | 'LOCALLY_HEALTHY' | 'CLOUD_CONFIRMED'
