@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useStaff } from "../../_staff/StaffProvider";
+import type { CallResult } from "../../_staff/StaffProvider";
+import { useQueryState } from "../../_staff/useQueryState";
+import { Button, Card, ConfirmDialog, EmptyState, FilterChips, LinkButton, Notice, PageHeader, SelectField, Skeleton, StateBadge, TextField } from "../../_staff/ui";
+import type { ConfirmRequest } from "../../_staff/ui";
+import { formatDateTime, isPrivileged, titleCase } from "../../_staff/portalCore";
 
 type Employee = { id: string; displayName: string; role: string };
 type RequestRow = {
@@ -9,67 +15,129 @@ type RequestRow = {
   status: string; revision: number; createdAt: string;
   work: null | { workflowId: string; assignedEmployeeId: string; state: string; revision: number };
 };
+type ListBody = { requests?: RequestRow[]; employees?: Employee[]; employee?: { id?: string; role?: string } };
+type Msg = { tone: "success" | "danger" | "warning" | "info"; text: string };
 
 export default function InstallationRequestsClient() {
+  const { call, announce } = useStaff();
   const [rows, setRows] = useState<RequestRow[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [employeeId, setEmployeeId] = useState("");
   const [role, setRole] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [assignee, setAssignee] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<Msg | null>(null);
+  const [filter, setFilter] = useQueryState("show", "open");
+  const [search, setSearch] = useQueryState("q", "");
+  const [confirm, setConfirm] = useState<(ConfirmRequest & { run: () => Promise<void> }) | null>(null);
+  const keys = useRef(new Map<string, string>());
 
-  const load = useCallback(async () => {
-    setError("");
-    const response = await fetch("/api/installer/installation-requests", { credentials: "same-origin", cache: "no-store" });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.error || "The installation queue could not be loaded");
-    setRows(Array.isArray(body.requests) ? body.requests : []);
-    setEmployees(Array.isArray(body.employees) ? body.employees : []);
-    setEmployeeId(String(body.employee?.id || ""));
-    setRole(String(body.employee?.role || ""));
-  }, []);
+  const load = useCallback(async (): Promise<boolean> => {
+    const result: CallResult<ListBody> = await call<ListBody>("/api/installer/installation-requests", undefined, { fallback: "The installation requests could not be loaded." });
+    setLoading(false);
+    if (!result.ok) { setLoadError(result.message); return false; }
+    setRows(result.body.requests ?? []); setEmployees(result.body.employees ?? []);
+    setEmployeeId(result.body.employee?.id ?? ""); setRole(result.body.employee?.role ?? ""); setLoadError("");
+    return true;
+  }, [call]);
 
-  useEffect(() => { load().catch((caught) => setError(caught instanceof Error ? caught.message : "The installation queue could not be loaded")); }, [load]);
+  // Initial data load: state is set after the awaited request, not synchronously.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(() => { void load(); }, [load]);
 
-  async function transition(row: RequestRow, assignedEmployeeId?: string, complete = false) {
+  async function transition(row: RequestRow, kind: "start" | "complete", assignedEmployeeId?: string) {
     if (busy) return;
-    setBusy(row.requestId); setError(""); setNotice("");
-    try {
-      const response = await fetch(`/api/installer/installation-requests/${encodeURIComponent(row.requestId)}/${complete ? "complete" : "start"}`, {
-        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "Idempotency-Key": `install-work-${complete ? "complete" : "start"}-${crypto.randomUUID()}` },
-        body: JSON.stringify(complete ? { expectedRevision: row.revision } : { expectedRevision: row.revision, ...(assignedEmployeeId ? { assignedEmployeeId } : {}) }),
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.error || "The request changed; refresh the queue and try again");
-      setNotice(complete ? "The installation result is recorded." : body.state === "ASSIGNED" ? "The request is assigned. The installer can open it from Assigned work." : "Work has started. Open the assigned Company Portal work to continue.");
-      await load();
-    } catch (caught) { setError(caught instanceof Error ? caught.message : "The request could not be updated"); }
-    finally { setBusy(null); }
+    setBusy(row.requestId); setNotice(null);
+    // Same key for the same request at the same revision, so a retry after a dropped connection is a replay, not a second change.
+    const keyId = `${row.requestId}:${row.revision}:${kind}:${assignedEmployeeId ?? ""}`;
+    if (!keys.current.has(keyId)) keys.current.set(keyId, `install-work-${kind}-${crypto.randomUUID()}`);
+    const result = await call<{ state?: string }>(`/api/installer/installation-requests/${encodeURIComponent(row.requestId)}/${kind}`, {
+      method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": keys.current.get(keyId)! },
+      body: JSON.stringify(kind === "complete" ? { expectedRevision: row.revision } : { expectedRevision: row.revision, ...(assignedEmployeeId ? { assignedEmployeeId } : {}) }),
+    }, { fallback: "The request could not be updated." });
+    if (!result.ok) {
+      if (result.kind === "conflict") { await load(); setNotice({ tone: "warning", text: "Someone else changed this request while you were looking at it. The list has been refreshed; check its new status and try again if it still applies." }); }
+      else if (result.kind === "network") setNotice({ tone: "warning", text: "We could not confirm whether that was saved. Press the same button again to check; it will not be applied twice." });
+      else setNotice({ tone: "danger", text: result.message });
+      setBusy(null);
+      return;
+    }
+    keys.current.delete(keyId);
+    const ok = await load();
+    const text = kind === "complete" ? `${row.reference}: the installation result is recorded.`
+      : result.body.state === "ASSIGNED" ? `${row.reference} is assigned. The installer will see it under Assigned work.`
+      : `${row.reference}: work has started. Open it from Assigned work to continue.`;
+    setNotice({ tone: "success", text: ok ? text : `${text} (The list could not be refreshed; use Refresh to see the latest.)` });
+    announce(text);
+    setBusy(null);
   }
 
+  const mine = (row: RequestRow) => row.work?.assignedEmployeeId === employeeId;
+  const needsAction = (row: RequestRow) => (row.status === "SUBMITTED") || (mine(row) && ["ASSIGNED", "IN_PROGRESS"].includes(row.work?.state ?? ""));
+  const needle = search.trim().toLowerCase();
+  const visible = rows.filter((row) => {
+    if (filter === "open" && !needsAction(row)) return false;
+    if (filter === "mine" && !mine(row)) return false;
+    return !needle || [row.reference, row.address, row.category, row.areaName ?? "", row.notes ?? ""].some((value) => value.toLowerCase().includes(needle));
+  });
+  const privileged = isPrivileged(role);
+
   return <>
-    <div className="mt-6 flex flex-wrap gap-3">
-      <a href="/installer" className="rounded-xl border border-[var(--border)] px-4 py-3 text-sm font-semibold">Assigned work</a>
-      <button type="button" onClick={() => load().catch((caught) => setError(caught instanceof Error ? caught.message : "Refresh failed"))} disabled={busy !== null} className="rounded-xl border border-[var(--border)] px-4 py-3 text-sm font-semibold disabled:opacity-50">Refresh queue</button>
-    </div>
-    {error && <p role="alert" className="mt-6 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{error}</p>}
-    {notice && <p role="status" aria-live="polite" className="mt-6 rounded-xl border border-[var(--border)] p-4 text-sm">{notice}</p>}
-    <section className="mt-8 grid gap-4" aria-label="Permanent installation requests">
-      {rows.length === 0 && <p className="rounded-2xl border border-[var(--border)] p-6 text-[var(--muted)]">No installation requests are available to this staff account.</p>}
-      {rows.map((row) => {
-        const isAssignedHere = row.work?.assignedEmployeeId === employeeId;
-        const assignedName = employees.find((employee) => employee.id === row.work?.assignedEmployeeId)?.displayName;
-        return <article key={row.requestId} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[var(--shadow)]">
-          <div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--muted)]">{row.reference} · {row.category}</p><h2 className="mt-2 text-xl font-semibold">{row.address || "Address unavailable"}</h2><p className="mt-2 text-sm text-[var(--muted)]">{row.requestedAreaId ? row.areaName || "Requested Area no longer available" : "Whole property"} · Submitted {new Date(row.createdAt).toLocaleString()}</p>{row.notes && <p className="mt-3 whitespace-pre-wrap text-sm">{row.notes}</p>}</div><span className="rounded-full bg-[var(--surface-2)] px-3 py-1 text-sm font-semibold">{row.work?.state || row.status}</span></div>
-          {row.work && <p className="mt-4 text-sm text-[var(--muted)]">Assigned to {assignedName || (isAssignedHere ? "you" : "another authorized installer")}</p>}
-          {row.status === "SUBMITTED" && (role === "CXO" || role === "SENIOR_OPERATIONS_MANAGER") && <div className="mt-5 flex flex-wrap items-center gap-3"><label className="sr-only" htmlFor={`assignee-${row.requestId}`}>Assign installation request</label><select id={`assignee-${row.requestId}`} value={assignee[row.requestId] || ""} onChange={(event) => setAssignee((current) => ({ ...current, [row.requestId]: event.target.value }))} className="min-w-56 rounded-xl border border-[var(--border)] bg-transparent px-3 py-2"><option value="">Assign to me</option>{employees.filter((employee) => employee.role === "INSTALLER").map((employee) => <option key={employee.id} value={employee.id}>{employee.displayName} — Installer</option>)}</select><button type="button" disabled={busy !== null} onClick={() => transition(row, assignee[row.requestId] || undefined)} className="rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{busy === row.requestId ? "Assigning…" : assignee[row.requestId] ? "Assign request" : "Take and start"}</button></div>}
-          {row.status === "SUBMITTED" && role === "INSTALLER" && <button type="button" disabled={busy !== null} onClick={() => transition(row)} className="mt-5 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{busy === row.requestId ? "Starting…" : "Take and start"}</button>}
-          {row.work?.assignedEmployeeId && isAssignedHere && row.work.state === "ASSIGNED" && <button type="button" disabled={busy !== null} onClick={() => transition(row)} className="mt-5 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Start assigned work</button>}
-          {row.work?.assignedEmployeeId && isAssignedHere && row.work.state === "IN_PROGRESS" && <div className="mt-5 flex flex-wrap gap-3"><a href="/installer" className="rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white">Open assigned work in Company Portal</a><button type="button" disabled={busy !== null} onClick={() => transition(row, undefined, true)} className="rounded-xl border border-[var(--border)] px-4 py-2 text-sm font-semibold disabled:opacity-50">{busy === row.requestId ? "Recording…" : "Complete after device sync"}</button></div>}
-        </article>;
-      })}
-    </section>
+    <PageHeader
+      title="Installation requests"
+      description="Customer requests for permanent device installation. Starting work assigns one installer and stops the customer cancelling. Radio commissioning stays off unless this hub's protocol and device list are approved."
+      actions={<Button onClick={() => { setLoading(true); void load().then((ok) => { if (ok) announce("Installation requests refreshed"); }); }}>Refresh</Button>}
+    />
+    {notice && <div style={{ marginBottom: 14 }}><Notice tone={notice.tone} onDismiss={() => setNotice(null)}>{notice.text}</Notice></div>}
+    {loadError && <div style={{ marginBottom: 14 }}><Notice tone="danger" title="Could not load requests">{loadError}</Notice></div>}
+    {loading && rows.length === 0 ? <Skeleton /> : <>
+      <div className="dn-row" style={{ justifyContent: "space-between", marginBottom: 14 }}>
+        <FilterChips label="Show" value={filter} onChange={setFilter} options={[
+          { value: "open", label: "Needs action", count: rows.filter(needsAction).length },
+          { value: "mine", label: "Assigned to me", count: rows.filter(mine).length },
+          { value: "all", label: "All", count: rows.length },
+        ]} />
+        <div style={{ minWidth: 220, flex: "0 1 320px" }}><TextField label="Search requests" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Reference, address or room" /></div>
+      </div>
+      {rows.length === 0 && !loadError ? <EmptyState title="No installation requests yet">New customer requests appear here for operations managers and installers.</EmptyState>
+        : visible.length === 0 ? <EmptyState title="Nothing matches" action={<Button onClick={() => { setFilter("all"); setSearch(""); }}>Show everything</Button>}>No request fits this filter. Try “All”.</EmptyState>
+        : <ul className="dn-list">{visible.map((row) => {
+          const assignedName = employees.find((person) => person.id === row.work?.assignedEmployeeId)?.displayName;
+          const rowBusy = busy === row.requestId;
+          const chosen = assignee[row.requestId] || "";
+          return <li key={row.requestId}><Card attention={needsAction(row)} label={`Request ${row.reference}`}>
+            <div className="dn-row-between">
+              <div>
+                <p className="dn-ref" style={{ margin: 0 }}>{row.reference} · {titleCase(row.category)}</p>
+                <h2 style={{ marginTop: 4 }}>{row.address || "Address unavailable"}</h2>
+                <p className="dn-sub">{row.requestedAreaId ? row.areaName || "The requested room no longer exists" : "Whole property"} · requested {formatDateTime(row.createdAt)}</p>
+              </div>
+              <StateBadge state={row.work?.state || row.status} />
+            </div>
+            {row.notes && <p style={{ whiteSpace: "pre-wrap", fontSize: 14, margin: "12px 0 0" }}>{row.notes}</p>}
+            {row.work && <p className="dn-sub">Assigned to {mine(row) ? "you" : assignedName || "another installer"}.</p>}
+            <div className="dn-row" style={{ marginTop: 14 }}>
+              {row.status === "SUBMITTED" && privileged && <>
+                <div style={{ minWidth: 220 }}><SelectField label="Who should do this?" value={chosen} onChange={(event) => setAssignee((current) => ({ ...current, [row.requestId]: event.target.value }))}><option value="">Me</option>{employees.filter((person) => person.role === "INSTALLER").map((person) => <option key={person.id} value={person.id}>{person.displayName} · Installer</option>)}</SelectField></div>
+                <Button variant="primary" loading={rowBusy} loadingLabel="Working…" disabled={busy !== null && !rowBusy} onClick={() => void transition(row, "start", chosen || undefined)}>{chosen ? "Assign to them" : "Take and start"}</Button>
+              </>}
+              {row.status === "SUBMITTED" && role === "INSTALLER" && <Button variant="primary" loading={rowBusy} loadingLabel="Starting…" disabled={busy !== null && !rowBusy} onClick={() => void transition(row, "start")}>Take and start</Button>}
+              {mine(row) && row.work?.state === "ASSIGNED" && <Button variant="primary" loading={rowBusy} loadingLabel="Starting…" disabled={busy !== null && !rowBusy} onClick={() => void transition(row, "start")}>Start work</Button>}
+              {mine(row) && row.work?.state === "IN_PROGRESS" && <>
+                <LinkButton variant="primary" href={`/installer?work=${encodeURIComponent(row.work.workflowId)}`}>Open in Assigned work</LinkButton>
+                <Button loading={rowBusy} loadingLabel="Recording…" disabled={busy !== null && !rowBusy} onClick={() => setConfirm({
+                  title: `Record ${row.reference} as installed?`, confirmLabel: "Record result",
+                  body: <>Only do this after the devices have synced and you have checked them. This closes the request for the customer.</>,
+                  run: () => transition(row, "complete"),
+                })}>Record installation result</Button>
+              </>}
+              {!needsAction(row) && !row.work && row.status !== "SUBMITTED" && <span className="dn-hint">Nothing for you to do on this request.</span>}
+            </div>
+          </Card></li>;
+        })}</ul>}
+    </>}
+    <ConfirmDialog request={confirm} onCancel={() => setConfirm(null)} onConfirm={() => { const run = confirm?.run; setConfirm(null); void run?.(); }} />
   </>;
 }

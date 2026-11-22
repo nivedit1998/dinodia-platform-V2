@@ -1,2 +1,13 @@
 import Link from 'next/link';
-export default function NotFound() { return <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center px-6 text-center"><p className="text-sm font-semibold uppercase tracking-[0.2em] text-[var(--accent)]">404</p><h1 className="mt-3 text-3xl font-semibold">That page is not part of the foundation.</h1><Link className="mx-auto mt-8 rounded-xl bg-[var(--accent)] px-5 py-3 font-semibold text-white" href="/">Return to Dinodia V2</Link></main>; }
+
+export default function NotFound() {
+  return <main className="dn-auth-wrap" id="dn-main"><div className="dn-auth-card" style={{ textAlign: 'center' }}>
+    <p className="dn-eyebrow" style={{ margin: 0 }}>Page not found</p>
+    <h1>We could not find that page</h1>
+    <p className="dn-sub">The link may be out of date. If you work at Dinodia, the staff portal is the best place to start.</p>
+    <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+      <Link className="dn-btn dn-btn-primary" href="/installer">Open the staff portal</Link>
+      <Link className="dn-btn" href="/">Go to the home page</Link>
+    </div>
+  </div></main>;
+}

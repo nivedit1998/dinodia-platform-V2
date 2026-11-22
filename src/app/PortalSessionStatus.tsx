@@ -13,7 +13,9 @@ export default function PortalSessionStatus() {
   const [secondsRemaining, setSecondsRemaining] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!pathname.startsWith("/installer") && pathname !== "/company") {
+    // Staff screens under /installer are wrapped by the staff shell, which owns the
+    // single session indicator and its one 60-second check.
+    if (pathname !== "/company") {
       setSessionState("inactive");
       setDeadlineMono(null);
       setDeadlineWall(null);

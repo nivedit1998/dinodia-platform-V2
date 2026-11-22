@@ -3,7 +3,7 @@ import type { Metadata } from 'next';
 import PortalSessionStatus from './PortalSessionStatus';
 
 export const metadata: Metadata = {
-  title: 'Dinodia V2',
+  title: { default: 'Dinodia V2', template: '%s · Dinodia staff portal' },
   description: 'Native Dinodia V2 foundation',
 };
 

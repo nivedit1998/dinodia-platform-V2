@@ -1,1 +1,3 @@
-export default function Loading() { return <main className="flex min-h-screen items-center justify-center text-[var(--muted)]" aria-live="polite">Loading Dinodia V2…</main>; }
+export default function Loading() {
+  return <main className="dn-auth-wrap" id="dn-main"><p className="dn-sub" role="status" aria-live="polite">Loading…</p></main>;
+}

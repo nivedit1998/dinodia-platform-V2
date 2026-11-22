@@ -796,7 +796,7 @@ test('R4 production paths use opaque browser-bound handoffs, committed claim cle
   const supportProof = read('src/app/api/hub-agent/support/v2/proof/route.ts');
   const supportIssue = read('src/app/api/v2/support/tickets/[ticketId]/access-requests/[requestId]/issue/route.ts');
   const cloudflareReserve = read('src/app/api/installer/hubs/[hubInstallationId]/cloudflare/reserve/route.ts');
-  const supportPortal = read('src/app/installer/home-support/page.tsx');
+  const supportPortal = read('src/app/installer/home-support/HomeSupport.tsx');
   assert.match(launch, /browserBinding/);
   assert.match(launch, /handoffId/);
   assert.match(launch, /handoffSecret/);
@@ -863,18 +863,22 @@ test('R4 production paths use opaque browser-bound handoffs, committed claim cle
 });
 
 test('installer UI separates verified secure launch from fresh local endpoint launch', () => {
-  const installer = read('src/app/installer/page.tsx');
+  // The Assigned work screen moved into shared staff-portal components. The same behaviours are asserted
+  // against the new sources: secure and local launches stay separate, the permanent-installation kind
+  // keeps its two entry points, and hub-reachability / handoff failure are explained to staff.
+  const installer = read('src/app/installer/_work/AssignedWork.tsx') + read('src/app/installer/_work/openHub.ts');
   const launch = read('src/app/api/installer/home-support/homes/[homeId]/os-access/launch/route.ts');
   const attempt = read('src/app/api/hub-agent/operator-session/attempt/route.ts');
   const consume = read('src/app/api/hub-agent/operator-session/consume/route.ts');
   assert.match(installer, /cloudflare\/reserve/);
   assert.match(installer, /Reserve secure endpoint/);
-  assert.match(installer, /work\.hubInstallation\?\.secureVerified && work\.kind === "PERMANENT_DEVICE_INSTALLATION" && <><button[\s\S]*openHub\(work, "secure", true\)[\s\S]*Open full Home dashboard[\s\S]*openHub\(work, "secure"\)[\s\S]*Open assigned device installation/);
-  assert.match(installer, /work\.hubInstallation\?\.localUrl && work\.kind === "PERMANENT_DEVICE_INSTALLATION" && <><button[\s\S]*openHub\(work, "local", true\)[\s\S]*Open full Home dashboard \(local\)[\s\S]*openHub\(work, "local"\)[\s\S]*Open assigned device installation \(local\)/);
-  assert.match(installer, /work\.kind !== "PERMANENT_DEVICE_INSTALLATION" && <button[\s\S]*openHub\(work, "secure"\)/);
-  assert.match(installer, /currently unreachable by its signed heartbeat/);
-  assert.match(installer, /did not confirm an authenticated operator session/);
-  assert.match(installer, /Open secure Dinodia OS/);
+  assert.match(installer, /hub\?\.secureVerified[\s\S]*open\("secure", isPermanent, "secure"\)/, 'a verified secure endpoint opens the secure OS');
+  assert.match(installer, /open\("secure", false, "secure-install"\)[\s\S]*Open device installation/, 'permanent work keeps a separate device-installation entry');
+  assert.match(installer, /hub\?\.localUrl[\s\S]*open\("local", isPermanent, "local"\)/, 'a fresh local endpoint opens the local OS');
+  assert.match(installer, /isPermanent = work\.kind === "PERMANENT_DEVICE_INSTALLATION"/);
+  assert.match(installer, /accessMode === "secure" \? hub\?\.secureUrl[\s\S]*: hub\?\.localUrl|accessMode === "secure" \? "secure" : "local"|mode === "secure" \? hub\?\.secureUrl/);
+  assert.match(installer, /Hub quiet|reachability === "RECENT"/);
+  assert.match(installer, /did not confirm the session/);
   assert.match(launch, /accessMode === 'secure'/);
   assert.match(launch, /local_endpoint_stale/);
   assert.match(launch, /hub\.cloudUrlVerifiedAt/);
@@ -940,7 +944,7 @@ test('R11 signed CloudURL re-verification is challenge-bound and compare-and-set
   const server = readOs('src/server.js');
   const dashboard = readOs('public/app.js');
   const setup = readOs('public/setup.js');
-  const installer = read('src/app/installer/page.tsx');
+  const installer = read('src/app/installer/_work/AssignedWork.tsx') + read('src/app/installer/_work/openHub.ts');
   const nextConfig = read('next.config.ts');
   assert.match(cloud, /hub\.body\.reverifyChallenge !== undefined && typeof hub\.body\.reverifyChallenge !== 'boolean'/);
   assert.match(cloud, /existing\?\.status === 'VERIFIED' && !reverifyChallenge/);
@@ -963,12 +967,11 @@ test('R11 signed CloudURL re-verification is challenge-bound and compare-and-set
   assert.match(setup, /"https:\/\/dinodia-platform-v2\.vercel\.app"/);
   assert.match(installer, /event\.source !== popup \|\| event\.origin !== operatorOrigin/);
   assert.match(installer, /dinodia-operator-handoff-failed/);
-  assert.match(installer, /could not complete the operator handoff during \$\{phase\}/);
+  assert.match(installer, /could not finish the handoff \(\$\{phase\}: \$\{code\}\)/);
   assert.match(installer, /correlationId\.slice\(0, 8\)/);
   assert.doesNotMatch(installer, /window\.setInterval\(\(\) => \{ if \(popup\?\.closed\)/);
-  assert.match(installer, /The hub did not confirm an authenticated operator session/);
-  assert.match(installer, /full Home dashboard.*session was verified by the hub/);
-  assert.match(installer, /assigned-work Dinodia OS.*session was verified by the hub/);
+  assert.match(installer, /The hub did not confirm the session/);
+  assert.match(installer, /hub confirmed your \$\{fullDashboard \? "full Home dashboard" : "assigned-work"\} session/);
   assert.match(installer, /window\.open\(operatorUrl, "_blank", "popup,width=860,height=760"\)/);
   assert.doesNotMatch(installer, /window\.open\(operatorUrl, "dinodia-os-operator"/);
   assert.doesNotMatch(installer, /The secure Dinodia OS window opened/);

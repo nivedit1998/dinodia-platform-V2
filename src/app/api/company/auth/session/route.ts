@@ -82,7 +82,7 @@ export async function DELETE(request: Request) {
 export async function GET(request: Request) {
   try {
     const principal = await requireEmployee(request);
-    return NextResponse.json({ ok: true, expiresAt: new Date(principal.expiresAt).toISOString(), serverNow: new Date(stage1NowMs()).toISOString() }, { headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' } });
+    return NextResponse.json({ ok: true, employee: { id: principal.id, role: principal.role }, expiresAt: new Date(principal.expiresAt).toISOString(), serverNow: new Date(stage1NowMs()).toISOString() }, { headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' } });
   } catch (error) {
     const response = authErrorResponse(error);
     if (error instanceof Stage1AuthError && ['employee_session_invalid', 'employee_session_revoked', 'employee_revoked'].includes(error.code)
