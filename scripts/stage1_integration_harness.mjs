@@ -7210,6 +7210,16 @@ async function fullHomeDeregistrationChecks(deliveryEnv) {
   // The disposable fake Zigbee tenant light cannot perform a real network leave (a real one waits for it, by design);
   // forget that fake record so the Hub's own removal drain handles the remaining private device.
   if (hub.store.getDevice('harness-tenant-device')) await hub.store.deleteDevice('harness-tenant-device');
+  // Previous-owner leftovers on the real Hub: local history, an unsent usage upload and the owner's custom names.
+  await hub.store.queueSyncEvent('usage.bucket', 'dereg-owner-history-bucket', { onSeconds: 1 });
+  await hub.store.mutateAtomically((state) => {
+    state.heatingUsage = { ...(state.heatingUsage || {}), entities: {}, totals: { 'owner-history': 5 }, intervals: [{ start: 1 }] };
+    state.events = [{ id: 'owner-history-event' }];
+    state.automationExecutions = [{ id: 'owner-history-execution' }];
+    const cfg = state.platform?.cloudConfiguration;
+    if (cfg?.areas?.length) cfg.areas[0].overrideName = 'Old owner room name';
+    for (const policy of Object.values(state.platform?.devicePolicies || {})) policy.overrideName = 'Old owner device name';
+  });
   hub.pairing.apiUrl = base;
   hub.pairing.nextRetryAt = 0;
   hub.pairing.lastHeartbeatAt = Date.now();
@@ -7235,6 +7245,18 @@ async function fullHomeDeregistrationChecks(deliveryEnv) {
     fail(`The real Hub did not complete full-Home cleanup against the real Platform (${JSON.stringify({ hubRecord: hubCleanupRecord, hubError: hub.pairing.lastError,
       pendingRemovals: (hubPlatformAfter.pendingTenantDeviceRemovals || []).length, liveOfflineOnHub, tenantPoliciesOnHub,
       home: homeReleased, hub: hubReleased, reference: referenceReleased, releaseAudit, ownerMembershipsAfterRelease, hadRecordBefore: Boolean(hubPlatformBefore.homeCleanup) })})`);
+  }
+  const hubStateAfterCleanup = hub.store.state;
+  const outboxAfterCleanup = hub.store.getSyncOutbox();
+  const leftoverBucket = outboxAfterCleanup.events.find((event) => event.type === 'usage.bucket' && event.aggregateId === 'dereg-owner-history-bucket');
+  const leftoverNames = [...(hubStateAfterCleanup.platform?.cloudConfiguration?.areas || []), ...Object.values(hubStateAfterCleanup.platform?.devicePolicies || {})]
+    .filter((entry) => entry?.overrideName).length;
+  if (leftoverBucket || Object.keys(hubStateAfterCleanup.heatingUsage?.totals || {}).length || (hubStateAfterCleanup.heatingUsage?.intervals || []).length
+    || (hubStateAfterCleanup.events || []).length || (hubStateAfterCleanup.automationExecutions || []).length || leftoverNames
+    || !(hubCleanupRecord.historyEventsCompacted >= 1)) {
+    fail(`The real Hub kept previous-owner history, queued uploads or custom names after cleanup (${JSON.stringify({ leftoverBucket: Boolean(leftoverBucket),
+      heatingTotals: Object.keys(hubStateAfterCleanup.heatingUsage?.totals || {}).length, events: (hubStateAfterCleanup.events || []).length,
+      executions: (hubStateAfterCleanup.automationExecutions || []).length, leftoverNames, compacted: hubCleanupRecord.historyEventsCompacted })})`);
   }
   // A second sync after release is a normal ownerless bootstrap sync: the Hub must not re-run the cleanup.
   const hubSyncsBeforeIdle = hub.store.getPlatform().homeCleanup;
