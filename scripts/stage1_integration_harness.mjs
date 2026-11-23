@@ -7203,8 +7203,18 @@ async function fullHomeDeregistrationChecks(deliveryEnv) {
     await prisma.homeClaimReference.create({ data: { homeId, hubInstallationId: fixture.hubOneId, purpose: 'INITIAL_OWNER', state: 'CONSUMED',
       generation: 1, companyQrReferenceHash: sha256(`dereg-release-${crypto.randomUUID()}`), resolverGeneration: 1, consumedAt: new Date() } });
   }
-  const release = await machineRequest({ base, path: '/api/hub-agent/v2/home-cleanup/acknowledge', machineSecret: fixture.machineSecret,
-    body: { ...hubIdentityBody, cleanupGeneration: hubAfter.cleanupGeneration } });
+  // The REAL Hub (actual PlatformPairing + Store from the Dinodia OS root) completes the cleanup against the real Platform.
+  const hubCleanupDeadline = Date.now() + 60_000;
+  const hubPlatformBefore = hub.store.getPlatform();
+  while (hub.pairing.syncing && Date.now() < hubCleanupDeadline) await sleep(25);
+  // The disposable fake Zigbee tenant light cannot perform a real network leave (a real one waits for it, by design);
+  // forget that fake record so the Hub's own removal drain handles the remaining private device.
+  if (hub.store.getDevice('harness-tenant-device')) await hub.store.deleteDevice('harness-tenant-device');
+  hub.pairing.apiUrl = base;
+  hub.pairing.nextRetryAt = 0;
+  hub.pairing.lastHeartbeatAt = Date.now();
+  await hub.pairing.syncNow();
+  const hubCleanupRecord = hub.store.getPlatform().homeCleanup;
   const [homeReleased, hubReleased, referenceReleased, releaseAudit, ownerMembershipsAfterRelease] = await Promise.all([
     prisma.home.findUniqueOrThrow({ where: { id: homeId }, select: { lifecycle: true, activeHubInstallationId: true } }),
     prisma.hubInstallation.findUniqueOrThrow({ where: { id: fixture.hubOneId }, select: { cleanupState: true, cleanupGeneration: true } }),
@@ -7212,13 +7222,27 @@ async function fullHomeDeregistrationChecks(deliveryEnv) {
     prisma.auditEvent.count({ where: { homeId, action: 'full_home_deregistration_hub_acknowledged' } }),
     prisma.homeMembership.count({ where: { homeId, status: 'ACTIVE' } }),
   ]);
-  if (release.response.status !== 200 || release.body?.state !== 'RELEASED' || release.body?.idempotentReplay !== false
+  const hubPlatformAfter = hub.store.getPlatform();
+  const liveOfflineOnHub = Object.values(hub.store.getSecurity?.().offlineAuthorisations || {}).filter((grant) => !grant.revokedAt).length;
+  const tenantPoliciesOnHub = Object.values(hubPlatformAfter.devicePolicies || {}).filter((policy) => policy?.managementClass === 'TENANT_DEVICE').length;
+  if (hubCleanupRecord?.phase !== 'ACKNOWLEDGED' || hubCleanupRecord?.generation !== hubAfter.cleanupGeneration
+    || hub.pairing.lastError || (hubPlatformAfter.pendingTenantDeviceRemovals || []).length !== 0
+    || liveOfflineOnHub !== 0 || tenantPoliciesOnHub !== 0
     || homeReleased.lifecycle !== 'CLAIMABLE' || homeReleased.activeHubInstallationId !== fixture.hubOneId
     || hubReleased.cleanupState !== 'ACKNOWLEDGED' || hubReleased.cleanupGeneration !== hubAfter.cleanupGeneration
     || referenceReleased.state !== 'AVAILABLE' || referenceReleased.claimedAccountId !== null || referenceReleased.consumedAt !== null
     || releaseAudit !== 1 || ownerMembershipsAfterRelease !== 0) {
-    fail(`The signed Hub acknowledgement did not release the deregistered Home for a new owner (${JSON.stringify({ status: release.response.status, code: release.body?.error?.code ?? release.body?.code,
-      home: homeReleased, hub: hubReleased, reference: referenceReleased, releaseAudit, ownerMembershipsAfterRelease })})`);
+    fail(`The real Hub did not complete full-Home cleanup against the real Platform (${JSON.stringify({ hubRecord: hubCleanupRecord, hubError: hub.pairing.lastError,
+      pendingRemovals: (hubPlatformAfter.pendingTenantDeviceRemovals || []).length, liveOfflineOnHub, tenantPoliciesOnHub,
+      home: homeReleased, hub: hubReleased, reference: referenceReleased, releaseAudit, ownerMembershipsAfterRelease, hadRecordBefore: Boolean(hubPlatformBefore.homeCleanup) })})`);
+  }
+  // A second sync after release is a normal ownerless bootstrap sync: the Hub must not re-run the cleanup.
+  const hubSyncsBeforeIdle = hub.store.getPlatform().homeCleanup;
+  hub.pairing.nextRetryAt = 0;
+  await hub.pairing.syncNow();
+  if (JSON.stringify(hub.store.getPlatform().homeCleanup?.generation) !== JSON.stringify(hubSyncsBeforeIdle.generation)
+    || (await prisma.auditEvent.count({ where: { homeId, action: 'full_home_deregistration_hub_acknowledged' } })) !== 1) {
+    fail('The real Hub repeated or disturbed cleanup after the Home was released');
   }
   const replayRelease = await machineRequest({ base, path: '/api/hub-agent/v2/home-cleanup/acknowledge', machineSecret: fixture.machineSecret,
     body: { ...hubIdentityBody, cleanupGeneration: hubAfter.cleanupGeneration } });
@@ -7228,7 +7252,7 @@ async function fullHomeDeregistrationChecks(deliveryEnv) {
   if (releasedHubState.body?.installationSyncMode !== 'INSTALLATION_BOOTSTRAP' || releasedHubState.body?.homeCleanup) {
     fail(`After release the Hub did not return to the ownerless claimable bootstrap mode (${releasedHubState.body?.installationSyncMode})`);
   }
-  console.log('[stage9:integration] PASS: Hub cleanup protocol - legacy Hub kept at no authority, bounded cleanup mode, empty configuration refresh, events refused, stale/extra-field/unauthenticated acknowledgements changed nothing, exact signed acknowledgement released the Home (CLAIMABLE, Company QR available), replay idempotent, Hub returned to claimable bootstrap');
+  console.log('[stage9:integration] PASS: Hub cleanup protocol - legacy Hub kept at no authority, bounded cleanup mode, empty configuration refresh, events refused, stale/extra-field/unauthenticated acknowledgements changed nothing, the REAL Hub process refreshed config, revoked offline access, acknowledged the exact generation and released the Home (CLAIMABLE, Company QR available), replay idempotent, Hub returned to claimable bootstrap without repeating cleanup');
   console.log('[stage9:integration] PASS: actual loopback full-home deregistration preview/step-up/commit; late failure rolled all rows and proof use back; bounded account cleanup resumed through the existing operations dispatch after restart; current owner/managers/tenants lost Home authority; physical identity/address/areas/hub/tunnel and in-progress work were preserved; private data cleared; unrelated Home access remained; hub enforcement honestly pending');
 }
 
