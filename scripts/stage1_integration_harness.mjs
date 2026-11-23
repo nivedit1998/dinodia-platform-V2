@@ -7160,6 +7160,75 @@ async function fullHomeDeregistrationChecks(deliveryEnv) {
       otherHomeError: ownerOtherHomeContext.body?.error?.code, blockedOriginalHomeRead: inaccessibleDeregisteredHome.response.status,
       inProgressPreserved: inProgressAfter.length === inProgressBefore.length })})`);
   }
+  // ---- Hub-side cleanup protocol (completes the deregistration) ----
+  const hubIdentityBody = { serial: fixture.identityOneSerial, identityGeneration: fixture.identityOneGeneration };
+  const tokenStateFor = (extra = {}) => machineRequest({ base, path: '/api/hub-agent/token-state', machineSecret: fixture.machineSecret, body: { ...hubIdentityBody, ...extra } });
+  const legacyHubState = await tokenStateFor();
+  if (legacyHubState.response.status !== 200 || legacyHubState.body?.installationSyncMode !== 'UNAVAILABLE' || legacyHubState.body?.homeCleanup) {
+    fail(`A Hub that did not declare cleanup support must keep seeing no sync authority (${JSON.stringify({ status: legacyHubState.response.status, mode: legacyHubState.body?.installationSyncMode })})`);
+  }
+  const cleanupHubState = await tokenStateFor({ homeCleanupV1: true });
+  if (cleanupHubState.response.status !== 200 || cleanupHubState.body?.installationSyncMode !== 'FULL_HOME_CLEANUP'
+    || cleanupHubState.body?.homeCleanup?.generation !== hubAfter.cleanupGeneration
+    || cleanupHubState.body?.homeCleanup?.state !== 'WAITING_FOR_FULL_HOME_DEREGISTRATION') {
+    fail(`A cleanup-capable Hub was not offered the bounded cleanup mode (${JSON.stringify({ status: cleanupHubState.response.status, mode: cleanupHubState.body?.installationSyncMode, cleanup: cleanupHubState.body?.homeCleanup })})`);
+  }
+  const hubSyncState = await prisma.hubInstallation.findUniqueOrThrow({ where: { id: fixture.hubOneId }, select: { syncStreamId: true, syncAcceptedSequence: true, acknowledgedCloudRevision: true } });
+  const cleanupEnvelope = (extra = {}) => ({ schemaVersion: 1, hubInstallationId: fixture.hubOneId, streamId: String(hubSyncState.syncStreamId),
+    fromSequence: Number(hubSyncState.syncAcceptedSequence) + 1, toSequence: Number(hubSyncState.syncAcceptedSequence), events: [], queueDepth: 0,
+    acknowledgedCloudRevision: Number(hubSyncState.acknowledgedCloudRevision), runtime: { kind: 'dinodia_os', version: 'home-cleanup-integration', capabilities: {} },
+    sentAt: new Date().toISOString(), ...extra });
+  const cleanupRefresh = await machineRequest({ base, path: '/api/hub-agent/v2/sync', machineSecret: fixture.machineSecret,
+    body: { ...hubIdentityBody, ...cleanupEnvelope({ configurationRefreshOnly: true }) } });
+  if (cleanupRefresh.response.status !== 200 || cleanupRefresh.body?.configurationRefreshOnly !== true
+    || (cleanupRefresh.body?.configuration?.memberships ?? []).length !== 0) {
+    fail(`The Hub could not refresh an empty customer configuration during cleanup (${JSON.stringify({ status: cleanupRefresh.response.status, code: cleanupRefresh.body?.error?.code ?? cleanupRefresh.body?.code, memberships: cleanupRefresh.body?.configuration?.memberships?.length })})`);
+  }
+  const cleanupEventSync = await machineRequest({ base, path: '/api/hub-agent/v2/sync', machineSecret: fixture.machineSecret,
+    body: { ...hubIdentityBody, ...cleanupEnvelope({ toSequence: Number(hubSyncState.syncAcceptedSequence) + 1, queueDepth: 1,
+      events: [{ id: crypto.randomUUID(), sequence: Number(hubSyncState.syncAcceptedSequence) + 1, type: 'sync.compacted', aggregateId: '', occurredAt: new Date().toISOString(), critical: false, payload: { supersededBy: Number(hubSyncState.syncAcceptedSequence) + 2 } }] }) } });
+  if (cleanupEventSync.response.status !== 409) fail(`A deregistered Home accepted ordinary Hub events during cleanup (${cleanupEventSync.response.status})`);
+  const staleAck = await machineRequest({ base, path: '/api/hub-agent/v2/home-cleanup/acknowledge', machineSecret: fixture.machineSecret,
+    body: { ...hubIdentityBody, cleanupGeneration: hubAfter.cleanupGeneration + 1 } });
+  const homeBeforeRelease = await prisma.home.findUniqueOrThrow({ where: { id: homeId }, select: { lifecycle: true } });
+  if (staleAck.response.status !== 409 || homeBeforeRelease.lifecycle !== 'WAITING_FOR_HUB_CLEANUP') fail(`A stale cleanup generation released the Home (${staleAck.response.status}/${homeBeforeRelease.lifecycle})`);
+  const extraKeyAck = await machineRequest({ base, path: '/api/hub-agent/v2/home-cleanup/acknowledge', machineSecret: fixture.machineSecret,
+    body: { ...hubIdentityBody, cleanupGeneration: hubAfter.cleanupGeneration, homeId: fixture.homeTwoId } });
+  if (extraKeyAck.response.status !== 400) fail(`The acknowledgement accepted unexpected fields (${extraKeyAck.response.status})`);
+  const wrongSecretAck = await machineRequest({ base, path: '/api/hub-agent/v2/home-cleanup/acknowledge', machineSecret: `${fixture.machineSecret}-wrong`,
+    body: { ...hubIdentityBody, cleanupGeneration: hubAfter.cleanupGeneration } });
+  if (wrongSecretAck.response.status < 400 || (await prisma.home.findUniqueOrThrow({ where: { id: homeId }, select: { lifecycle: true } })).lifecycle !== 'WAITING_FOR_HUB_CLEANUP') fail('An unauthenticated acknowledgement released the Home');
+  const referenceBeforeRelease = await prisma.homeClaimReference.findFirst({ where: { homeId, purpose: 'INITIAL_OWNER' }, orderBy: { generation: 'desc' }, select: { id: true, state: true } });
+  if (!referenceBeforeRelease) {
+    await prisma.homeClaimReference.create({ data: { homeId, hubInstallationId: fixture.hubOneId, purpose: 'INITIAL_OWNER', state: 'CONSUMED',
+      generation: 1, companyQrReferenceHash: sha256(`dereg-release-${crypto.randomUUID()}`), resolverGeneration: 1, consumedAt: new Date() } });
+  }
+  const release = await machineRequest({ base, path: '/api/hub-agent/v2/home-cleanup/acknowledge', machineSecret: fixture.machineSecret,
+    body: { ...hubIdentityBody, cleanupGeneration: hubAfter.cleanupGeneration } });
+  const [homeReleased, hubReleased, referenceReleased, releaseAudit, ownerMembershipsAfterRelease] = await Promise.all([
+    prisma.home.findUniqueOrThrow({ where: { id: homeId }, select: { lifecycle: true, activeHubInstallationId: true } }),
+    prisma.hubInstallation.findUniqueOrThrow({ where: { id: fixture.hubOneId }, select: { cleanupState: true, cleanupGeneration: true } }),
+    prisma.homeClaimReference.findFirstOrThrow({ where: { homeId, purpose: 'INITIAL_OWNER' }, orderBy: { generation: 'desc' }, select: { state: true, claimedAccountId: true, consumedAt: true } }),
+    prisma.auditEvent.count({ where: { homeId, action: 'full_home_deregistration_hub_acknowledged' } }),
+    prisma.homeMembership.count({ where: { homeId, status: 'ACTIVE' } }),
+  ]);
+  if (release.response.status !== 200 || release.body?.state !== 'RELEASED' || release.body?.idempotentReplay !== false
+    || homeReleased.lifecycle !== 'CLAIMABLE' || homeReleased.activeHubInstallationId !== fixture.hubOneId
+    || hubReleased.cleanupState !== 'ACKNOWLEDGED' || hubReleased.cleanupGeneration !== hubAfter.cleanupGeneration
+    || referenceReleased.state !== 'AVAILABLE' || referenceReleased.claimedAccountId !== null || referenceReleased.consumedAt !== null
+    || releaseAudit !== 1 || ownerMembershipsAfterRelease !== 0) {
+    fail(`The signed Hub acknowledgement did not release the deregistered Home for a new owner (${JSON.stringify({ status: release.response.status, code: release.body?.error?.code ?? release.body?.code,
+      home: homeReleased, hub: hubReleased, reference: referenceReleased, releaseAudit, ownerMembershipsAfterRelease })})`);
+  }
+  const replayRelease = await machineRequest({ base, path: '/api/hub-agent/v2/home-cleanup/acknowledge', machineSecret: fixture.machineSecret,
+    body: { ...hubIdentityBody, cleanupGeneration: hubAfter.cleanupGeneration } });
+  if (replayRelease.response.status !== 200 || replayRelease.body?.idempotentReplay !== true
+    || (await prisma.auditEvent.count({ where: { homeId, action: 'full_home_deregistration_hub_acknowledged' } })) !== 1) fail('A replayed acknowledgement was not idempotent');
+  const releasedHubState = await tokenStateFor({ homeCleanupV1: true });
+  if (releasedHubState.body?.installationSyncMode !== 'INSTALLATION_BOOTSTRAP' || releasedHubState.body?.homeCleanup) {
+    fail(`After release the Hub did not return to the ownerless claimable bootstrap mode (${releasedHubState.body?.installationSyncMode})`);
+  }
+  console.log('[stage9:integration] PASS: Hub cleanup protocol - legacy Hub kept at no authority, bounded cleanup mode, empty configuration refresh, events refused, stale/extra-field/unauthenticated acknowledgements changed nothing, exact signed acknowledgement released the Home (CLAIMABLE, Company QR available), replay idempotent, Hub returned to claimable bootstrap');
   console.log('[stage9:integration] PASS: actual loopback full-home deregistration preview/step-up/commit; late failure rolled all rows and proof use back; bounded account cleanup resumed through the existing operations dispatch after restart; current owner/managers/tenants lost Home authority; physical identity/address/areas/hub/tunnel and in-progress work were preserved; private data cleared; unrelated Home access remained; hub enforcement honestly pending');
 }
 

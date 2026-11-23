@@ -55,6 +55,7 @@ export const stage1RouteInventory = [
   ['POST', '/api/hub-agent/token-state', 'machine'],
   ['POST', '/api/hub-agent/v2/claim/resolver/challenge', 'machine'],
   ['POST', '/api/hub-agent/v2/credentials/acknowledge', 'machine'],
+  ['POST', '/api/hub-agent/v2/home-cleanup/acknowledge', 'machine'],
   ['POST', '/api/hub-agent/v2/credentials/activate', 'machine'],
   ['POST', '/api/hub-agent/v2/commissioning-sessions', 'machine'],
   ['POST', '/api/hub-agent/v2/area-deletion', 'machine'],

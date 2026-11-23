@@ -95,7 +95,7 @@ export async function POST(request: Request) {
             id: true, homeId: true, manufacturingIdentityId: true, serialNumberSnapshot: true, state: true, lifecycleStatus: true,
             cloudUrlVerifiedAt: true, remoteVerificationAt: true,
             syncStreamId: true, syncAcceptedSequence: true, acknowledgedCloudRevision: true, accessPolicyRevision: true,
-            cloudConfigurationRevision: true, cloudConfigurationChecksum: true,
+            cloudConfigurationRevision: true, cloudConfigurationChecksum: true, cleanupState: true,
             syncGapDetected: true, syncCriticalBacklog: true, syncTelemetryPaused: true, syncDroppedTelemetryCount: true,
           } });
           const home = current ? await tx.home.findUnique({ where: { id: current.homeId }, select: { id: true, lifecycle: true, installationStatus: true, activeHubInstallationId: true, managementRevision: true } }) : null;
@@ -111,14 +111,15 @@ export async function POST(request: Request) {
             hubId: current.id, hubState: current.state, hubLifecycleStatus: current.lifecycleStatus,
             cloudUrlVerifiedAt: current.cloudUrlVerifiedAt, remoteVerificationAt: current.remoteVerificationAt,
             homeId: home.id, homeLifecycle: home.lifecycle, installationStatus: home.installationStatus,
-            activeHubInstallationId: home.activeHubInstallationId, openAssignedInstallationWorkCount, activeMembershipCount, now,
+            activeHubInstallationId: home.activeHubInstallationId, openAssignedInstallationWorkCount, activeMembershipCount,
+            hubCleanupState: current.cleanupState, now,
           }) : 'UNAVAILABLE';
           if (!current || !home || !activeIdentity || current.manufacturingIdentityId !== hub.identity.id || current.serialNumberSnapshot !== hub.identity.serialNumber
             || syncMode === 'UNAVAILABLE') {
             throw new Stage1AuthError(401, 'hub_sync_authority_changed', 'The enrolled hub no longer has current synchronization authority');
           }
           if (envelope.configurationRefreshOnly === true) {
-            if (syncMode !== 'ACTIVE') throw new Stage1AuthError(409, 'hub_sync_configuration_refresh_unavailable', 'Configuration refresh is available only to an active Home installation');
+            if (syncMode !== 'ACTIVE' && syncMode !== 'FULL_HOME_CLEANUP') throw new Stage1AuthError(409, 'hub_sync_configuration_refresh_unavailable', 'Configuration refresh is available only to an active Home installation');
             if (envelope.events.length !== 0) throw new Stage1AuthError(400, 'hub_sync_configuration_refresh_invalid', 'A configuration refresh cannot contain event data');
             const candidate = await buildHubCloudConfiguration(tx, { homeId: current.homeId, hubInstallationId: current.id });
             const sameRevisionConfiguration = finalizeHubCloudConfiguration(candidate, current.cloudConfigurationRevision);
@@ -151,6 +152,9 @@ export async function POST(request: Request) {
               resnapshotRequired: Boolean(syncStatus?.gapDetected || syncStatus?.criticalBacklog),
               nextPollAfterSeconds: 30,
             };
+          }
+          if (syncMode === 'FULL_HOME_CLEANUP') {
+            throw new Stage1AuthError(409, 'hub_sync_home_cleanup_only', 'A deregistered Home may only refresh its configuration and acknowledge cleanup');
           }
           if (syncMode === 'INSTALLATION_BOOTSTRAP' && (envelope.events.length === 0 || envelope.events.some((event) => !isInstallationBootstrapEvent(event)))) {
             throw new Stage1AuthError(409, envelope.events.length === 0 ? 'hub_sync_installation_area_required' : 'hub_sync_installation_area_only', 'An ownerless or in-progress installation may synchronize only bounded installer events');

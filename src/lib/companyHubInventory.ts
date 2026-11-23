@@ -19,7 +19,7 @@ type Db = Pick<PrismaClient, 'hubInstallation' | 'area' | '$queryRaw'>;
 
 const HUB_LIST_SELECT = {
   id: true, serialNumberSnapshot: true, homeId: true, lifecycleStatus: true, replacesHubInstallationId: true,
-  lastSeenAt: true, lastSuccessfulSyncAt: true, capabilitySummary: true,
+  lastSeenAt: true, lastSuccessfulSyncAt: true, capabilitySummary: true, cleanupState: true,
   updaterTrustState: true, updatePhase: true, updateAttemptId: true, updateReleaseId: true, activeReleaseVersion: true,
   updateResultCode: true, updateStatusAt: true, updateBusy: true,
   home: { select: { city: true } },
@@ -50,7 +50,10 @@ function shapeHub(row: HubRow, counts: { propertyDevices: number; activeAreas: n
     id: row.id,
     reference: row.serialNumberSnapshot,
     home: { reference: homeReference(row.homeId), city: row.home?.city ?? null },
-    lifecycle: { key: lifecycle.key, label: lifecycle.label, detail: lifecycle.detail },
+    // A fully deregistered Home waits for this Hub to confirm local cleanup before it can be claimed again.
+    lifecycle: row.cleanupState === 'WAITING_FOR_FULL_HOME_DEREGISTRATION'
+      ? { key: lifecycle.key, label: `${lifecycle.label} · cleanup pending`, detail: `${lifecycle.detail} The Home was deregistered by its owner and is waiting for this Hub to confirm local cleanup.` }
+      : { key: lifecycle.key, label: lifecycle.label, detail: lifecycle.detail },
     heartbeat: { state: heartbeatState, lastAcceptedAt: iso(row.lastSeenAt), onlineWindowSeconds: HUB_ONLINE_WINDOW_MS / 1000 },
     sync: {
       lastSuccessfulAt: iso(row.lastSuccessfulSyncAt),

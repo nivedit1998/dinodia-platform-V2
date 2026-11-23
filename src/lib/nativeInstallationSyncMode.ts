@@ -1,4 +1,7 @@
-export type NativeInstallationSyncMode = 'ACTIVE' | 'INSTALLATION_BOOTSTRAP' | 'UNAVAILABLE';
+export type NativeInstallationSyncMode = 'ACTIVE' | 'INSTALLATION_BOOTSTRAP' | 'FULL_HOME_CLEANUP' | 'UNAVAILABLE';
+
+/** Hub cleanupState written by full-Home deregistration and cleared by the Hub's signed acknowledgement. */
+export const FULL_HOME_CLEANUP_STATE = 'WAITING_FOR_FULL_HOME_DEREGISTRATION';
 
 export function resolveNativeInstallationSyncMode(input: {
   hubId: string;
@@ -12,12 +15,21 @@ export function resolveNativeInstallationSyncMode(input: {
   activeHubInstallationId: string | null;
   openAssignedInstallationWorkCount: number;
   activeMembershipCount: number;
+  /** Only callers that can serve the cleanup protocol pass this; everyone else keeps UNAVAILABLE for a deregistered Home. */
+  hubCleanupState?: string | null;
   now?: Date;
 }): NativeInstallationSyncMode {
   const now = input.now ?? new Date();
   if (input.hubState === 'ACTIVE' && input.hubLifecycleStatus === 'ACTIVE' && input.activeHubInstallationId === input.hubId
     && input.installationStatus === 'COMPLETE'
     && ['PENDING_INSTALLATION', 'ACTIVE'].includes(input.homeLifecycle)) return 'ACTIVE';
+
+  // Full-Home deregistration has removed every customer relationship. The Hub may only refresh its (now empty)
+  // customer configuration, report liveness and acknowledge the cleanup generation: no telemetry, inventory,
+  // events or commands. Callers that do not pass the Hub's cleanup state never reach this mode.
+  if (input.hubState === 'ACTIVE' && input.hubLifecycleStatus === 'ACTIVE' && input.activeHubInstallationId === input.hubId
+    && input.installationStatus === 'COMPLETE' && input.homeLifecycle === 'WAITING_FOR_HUB_CLEANUP'
+    && input.hubCleanupState === FULL_HOME_CLEANUP_STATE && input.activeMembershipCount === 0) return 'FULL_HOME_CLEANUP';
 
   const verified = Boolean(input.cloudUrlVerifiedAt && input.remoteVerificationAt
     && input.cloudUrlVerifiedAt <= now && input.remoteVerificationAt <= now);
