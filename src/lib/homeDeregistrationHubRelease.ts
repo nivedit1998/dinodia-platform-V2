@@ -13,8 +13,11 @@ export async function acknowledgeHomeDeregistrationCleanup(input: {
   hubInstallationId: string;
   homeId: string;
   cleanupGeneration: number;
+  /** Tenant devices the Hub forgot without a confirmed network leave after the cleanup timeout. */
+  forcedDeviceCount?: number;
 }) {
   const { hubInstallationId, homeId, cleanupGeneration } = input;
+  const forcedDeviceCount = Math.min(500, Math.max(0, Math.trunc(input.forcedDeviceCount ?? 0)));
   if (!Number.isSafeInteger(cleanupGeneration) || cleanupGeneration < 1) {
     throw new Stage1AuthError(400, 'home_cleanup_acknowledgement_invalid', 'A cleanup generation is required');
   }
@@ -60,7 +63,7 @@ export async function acknowledgeHomeDeregistrationCleanup(input: {
     await tx.hubInstallation.update({ where: { id: hubInstallationId }, data: { cleanupState: 'ACKNOWLEDGED' } });
     await tx.auditEvent.create({ data: { homeId, actorType: 'HUB', actorId: hubInstallationId, category: 'SECURITY',
       action: 'full_home_deregistration_hub_acknowledged', targetType: 'Home', targetId: homeId,
-      metadata: { cleanupGeneration, outcome: 'released_for_new_owner' },
+      metadata: { cleanupGeneration, outcome: 'released_for_new_owner', forcedDeviceCount },
       purgeAt: new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000) } });
     return { ok: true as const, homeId, state: 'RELEASED' as const, cleanupGeneration, idempotentReplay: false };
   }, 4, { maxWaitMs: 5_000, timeoutMs: 15_000 });
