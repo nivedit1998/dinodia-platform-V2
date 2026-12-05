@@ -33,6 +33,47 @@ const REASON_LABEL: Record<string, string> = {
   hub_update_wave_blocked_by_failure: "An earlier wave of this release has a failed, rolled back or silent Hub. Stop and investigate first.",
   hub_update_wave_previous_not_confirmed: "Every Hub in the earlier waves of this release must be installed and confirmed first.",
 };
+// The API answers with a stable error code; staff see what it means and what to do next.
+const ERROR_LABEL: Record<string, string> = {
+  hub_update_offer_envelope_invalid: "This is not a complete signed manifest. Paste the whole manifest.<wave>.json file from the release Mac.",
+  hub_update_offer_payload_invalid: "The manifest contents are not in the expected format. Sign the release again on the release Mac.",
+  hub_update_offer_signature_invalid: "The signature does not match this manifest. It may have been edited after signing or signed with another key. Sign it again on the release Mac.",
+  hub_update_offer_hub_not_targeted: "The manifest does not list the Hubs for this wave. Sign it again with the right Hubs.",
+  hub_update_offer_too_many_hubs: "The manifest lists more Hubs than one wave allows right now.",
+  hub_update_offer_target_unsupported: "This release is not built for the Hub hardware or update channel.",
+  hub_update_offer_artifact_host_not_allowed: "The download address is not on the approved release host.",
+  hub_update_offer_artifact_url_invalid: "The download address does not match the release file.",
+  hub_update_offer_expiry_invalid: "This signed manifest has expired or is valid for too long. Sign a new one on the release Mac.",
+  hub_update_offers_disabled: "Signed updates are switched off for the Platform.",
+  hub_update_wave_confirmation_mismatch: "The manifest changed after it was checked. Check it again before starting.",
+  hub_update_wave_unavailable: "This wave no longer exists. Refresh the updates.",
+  hub_update_offer_transition_invalid: "This wave has already changed. Refresh to see its current state.",
+  hub_update_offer_transition_conflict: "Someone else changed this wave at the same moment. Refresh to see its current state.",
+  hub_update_offer_already_active: "A Hub in this wave already has another live update offer.",
+  hub_update_origin_required: "This action must be made from the Company Portal page.",
+  hub_update_body_invalid: "The request was incomplete. Refresh the page and try again.",
+};
+function otaMessage(message: string): string {
+  if (ERROR_LABEL[message]) return ERROR_LABEL[message];
+  if (REASON_LABEL[message]) return REASON_LABEL[message];
+  const target = /^hub_update_wave_target_(.+)$/.exec(message);
+  if (target && REASON_LABEL[target[1]]) return `This wave cannot start. ${REASON_LABEL[target[1]]}.`;
+  return message;
+}
+/** "deferred_outside_window" -> "Deferred outside window". The exact code stays available as a tooltip for support. */
+function humanCode(code: string): string {
+  const text = code.toLowerCase().replace(/_/g, " ").trim();
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+function lowerFirst(text: string): string { return text.charAt(0).toLowerCase() + text.slice(1); }
+function validFor(expiresAt: string, now: number): string {
+  const ms = new Date(expiresAt).getTime() - now;
+  if (!Number.isFinite(ms)) return "";
+  if (ms <= 0) return "expired";
+  const hours = Math.floor(ms / 3_600_000);
+  const minutes = Math.floor((ms % 3_600_000) / 60_000);
+  return hours > 0 ? `${hours} h ${minutes} min left` : `${Math.max(1, minutes)} min left`;
+}
 const WAVE_STATE: Record<Wave["state"], { label: string; tone: Tone }> = { LIVE: { label: "Live", tone: "info" }, PAUSED: { label: "Paused", tone: "warning" }, STOPPED: { label: "Stopped", tone: "warning" }, ENDED: { label: "Ended", tone: "neutral" } };
 
 type PendingAction = { releaseId: string; waveId: string; action: "pause" | "resume" | "revoke" };
@@ -91,7 +132,7 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
     const response = await call<Preview>("/api/company/hub-updates/waves/preview", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ envelope }) },
       { fallback: "The manifest could not be checked." });
     setPreviewing(false);
-    if (!response.ok) { setPreviewError(response.message); return; }
+    if (!response.ok) { setPreviewError(otaMessage(response.message)); return; }
     setPreview(response.body);
   }
 
@@ -103,7 +144,7 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
     const response = await call<{ waveId: string; offers: number }>("/api/company/hub-updates/waves", { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ envelope, confirmManifestDigest: preview.summary.manifestDigest }) }, { fallback: "The wave could not be started.", reauth: true });
     setStarting(false);
-    if (!response.ok) { if (!response.reauthDeclined) setResult({ tone: "danger", text: response.message }); return; }
+    if (!response.ok) { if (!response.reauthDeclined) setResult({ tone: "danger", text: otaMessage(response.message) }); return; }
     const text = `Wave ${response.body.waveId} started for ${response.body.offers} Hub${response.body.offers === 1 ? "" : "s"}. Check the progress below. Activation offers install inside the signed window.`;
     setResult({ tone: "success", text }); announce(text);
     setManifestText(""); setPreview(null); setChecked(false); setReload((n) => n + 1);
@@ -116,7 +157,7 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
       { fallback: "The wave could not be changed.", reauth: true });
     setActing(false);
     const done = pending; setPending(null);
-    if (!response.ok) { if (!response.reauthDeclined) setResult({ tone: "danger", text: response.message }); return; }
+    if (!response.ok) { if (!response.reauthDeclined) setResult({ tone: "danger", text: otaMessage(response.message) }); return; }
     const verb = done.action === "pause" ? "paused" : done.action === "resume" ? "resumed" : "stopped";
     const text = `Wave ${done.waveId} ${verb} (${response.body.changed} Hub offer${response.body.changed === 1 ? "" : "s"} changed).`;
     setResult({ tone: "success", text }); announce(text); setReload((n) => n + 1);
@@ -126,7 +167,7 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
     title: pending.action === "revoke" ? "Stop this wave?" : pending.action === "pause" ? "Pause this wave?" : "Resume this wave?",
     body: pending.action === "revoke"
       ? <>Dinodia will stop this wave from issuing fresh activation approvals. An approval already sent to a Hub can remain valid briefly. A Hub already installing finishes or rolls back on its own. This cannot be undone; a new signed wave is needed to try again.</>
-      : pending.action === "pause" ? <>Hubs in wave <strong>{pending.waveId}</strong> stop receiving the offer on their next check-in. You can resume while the signed offer is still valid.</>
+      : pending.action === "pause" ? <>Hubs in wave <strong>{pending.waveId}</strong> stop receiving the offer on their next check-in. {isCxo ? "You can resume it" : "The CXO can resume it"} while the signed offer is still valid.</>
         : <>Hubs in wave <strong>{pending.waveId}</strong> will receive the offer again and install inside the signed window.</>,
     confirmLabel: pending.action === "revoke" ? "Stop wave" : pending.action === "pause" ? "Pause wave" : "Resume wave",
     destructive: pending.action === "revoke",
@@ -135,7 +176,7 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
   const rollouts = data?.rollouts ?? [];
   return <section aria-labelledby="hub-updates-heading" className="dn-stack" style={{ marginTop: standalone ? 0 : 32 }}>
     <div className="dn-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-      <h2 id="hub-updates-heading" style={{ margin: 0 }}>Software updates</h2>
+      <h2 id="hub-updates-heading" className="dn-anchor" style={{ margin: 0 }}>Software updates</h2>
       <Button small onClick={() => setReload((n) => n + 1)} loading={loading} loadingLabel="Refreshing…">Refresh updates</Button>
     </div>
     <p className="dn-sub" style={{ margin: 0 }}>Check rollout progress here. “Installed and confirmed” means Dinodia has received confirmation from the Hub.</p>
@@ -158,6 +199,7 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
       <div><Button onClick={() => void runPreview()} loading={previewing} loadingLabel="Checking…" disabled={!manifestText.trim()}>Check update and Hubs</Button></div>
       {preview && <div className="dn-stack">
         <KeyValues items={[
+          { label: "Wave", value: preview.waveId },
           { label: "Release", value: `${preview.summary.releaseVersion} (${preview.summary.releaseId}), sequence ${preview.summary.sequence}` },
           { label: "Update action", value: preview.summary.mode === "STAGE" ? "Download and prepare" : "Install in the update window" },
           { label: "Install window", value: preview.summary.installWindow },
@@ -168,6 +210,7 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
         <ul className="dn-list" aria-label="Hubs in this wave">{preview.targets.map((target) => <li key={target.hubSerial} className="dn-row" style={{ gap: 8 }}>
           <code>{target.hubSerial}</code> {target.eligible ? <Badge tone="success">Ready</Badge> : <Badge tone="danger">{REASON_LABEL[target.reason ?? ""] ?? target.reason}</Badge>}
         </li>)}</ul>
+        {!preview.blocker && !preview.canStart && <Notice tone="warning" title="This wave cannot start yet">Every Hub in the signed list must show Ready. Resolve the Hubs marked above, or sign a new manifest without them.</Notice>}
         {preview.blocker && <Notice tone="danger" title="This wave cannot start">{REASON_LABEL[preview.blocker] ?? preview.blocker}</Notice>}
         {preview.canStart && <>
           <Checkbox checked={checked} onChange={setChecked} label={<>I checked the Hubs, release, install window and validity above. {preview.summary.mode === "STAGE" ? "This wave prepares the update without installing it." : "Eligible Hubs install automatically inside the window."}</>} />
@@ -191,13 +234,13 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
         </div>
         <KeyValues items={[
           { label: "Install window", value: wave.approval.installWindow },
-          { label: "Offer valid until", value: <><time dateTime={wave.expiresAt}>{formatDateTime(wave.expiresAt)}</time> ({formatRelative(wave.expiresAt, now)})</> },
-          { label: "Hubs", value: Object.entries(wave.counts).map(([key, count]) => `${count} ${PROGRESS_LABEL[key as Progress].toLowerCase()}`).join(" · ") },
+          { label: "Offer valid until", value: <><time dateTime={wave.expiresAt}>{formatDateTime(wave.expiresAt)}</time> ({validFor(wave.expiresAt, now)})</> },
+          { label: "Hubs", value: Object.entries(wave.counts).map(([key, count]) => `${count} ${lowerFirst(PROGRESS_LABEL[key as Progress])}`).join(" · ") },
           { label: "Manifest digest", value: <code>{wave.approval.manifestDigest.slice(0, 16)}…</code> },
         ]} />
         <ul className="dn-list" aria-label={`Hubs in wave ${wave.waveId}`}>{wave.hubs.map((hub) => <li key={hub.offerId} className="dn-row" style={{ gap: 8, flexWrap: "wrap" }}>
           <code>{hub.hubSerial}</code> <Badge tone={progressTone(hub.progress)}>{wave.approval.mode === "STAGE" && hub.progress === "DOWNLOADED" ? "Ready for installation approval" : PROGRESS_LABEL[hub.progress]}</Badge>
-          {hub.resultCode && <span className="dn-sub">Result: {hub.resultCode}</span>}
+          {hub.resultCode && <span className="dn-sub" title={hub.resultCode}>Hub report: {humanCode(hub.resultCode)}</span>}
           <span className="dn-sub">{hub.updateStatusAt ? <>Last update report {formatRelative(hub.updateStatusAt, now)}</> : "No update report yet"}</span>
         </li>)}</ul>
       </li>)}</ul>

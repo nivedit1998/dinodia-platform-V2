@@ -194,6 +194,10 @@ a, button { -webkit-tap-highlight-color: transparent; }
 @media (max-width: 1080px) { .dn-shell-bar { flex-wrap: wrap; } .dn-nav { order: 3; width: 100%; margin-left: 0; flex-wrap: wrap; } }
 
 /* Company Portal: Hubs inventory (read-only fleet view) */
+/* In-page jump targets stay clear of the sticky staff header, which wraps to more rows on narrow screens. */
+.dn-anchor { scroll-margin-top: 80px; }
+@media (max-width: 1080px) { .dn-anchor { scroll-margin-top: 168px; } }
+@media (max-width: 767px) { .dn-anchor { scroll-margin-top: 208px; } }
 .dn-hub-filters { display: grid; gap: 12px; grid-template-columns: 1fr; align-items: end; margin: 0 0 16px; }
 .dn-hub-filter-actions { align-self: end; }
 @media (min-width: 900px) { .dn-hub-filters { grid-template-columns: minmax(220px, 2fr) minmax(180px, 1fr) minmax(160px, 1fr) auto; } }

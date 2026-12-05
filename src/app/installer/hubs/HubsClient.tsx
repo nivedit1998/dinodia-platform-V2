@@ -117,7 +117,7 @@ export default function HubsClient() {
       <LinkButton small href="#hub-inventory-heading">Find a Hub</LinkButton>
       <LinkButton small href="#hub-updates-heading">Manage software updates</LinkButton>
     </nav>
-    <h2 id="hub-inventory-heading" style={{ marginBottom: 4 }}>Hub inventory</h2>
+    <h2 id="hub-inventory-heading" className="dn-anchor" style={{ margin: "20px 0 4px" }}>Hub inventory</h2>
     <form className="dn-hub-filters" role="search" aria-label="Find Hubs" onSubmit={submitSearch}>
       <TextField label="Search" hint="Hub reference, Home reference or city" value={draft} maxLength={64} onChange={(event) => setDraft(event.target.value)} autoComplete="off" />
       <SelectField label="Lifecycle" value={lifecycle} onChange={(event) => { setPageText("1"); setLifecycle(event.target.value); }}>
