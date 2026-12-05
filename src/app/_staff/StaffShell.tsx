@@ -17,6 +17,7 @@ const NAV: NavItem[] = [
   { href: "/installer/installation-requests", label: "Installation requests", match: (p) => p.startsWith("/installer/installation-requests"), visible: () => true },
   { href: "/installer/home-support", label: "Support access", match: (p) => p.startsWith("/installer/home-support"), visible: () => true },
   { href: "/installer/hubs", label: "Hubs", match: (p) => p.startsWith("/installer/hubs"), visible: (role) => canViewHubInventory(role) },
+  { href: "/installer/hubs/updates", label: "Hub updates", match: (p) => p.startsWith("/installer/hubs/updates"), visible: (role) => role === "SENIOR_OPERATIONS_MANAGER" },
   { href: "/installer/room-plaque-requests", label: "Room plaques", match: (p) => p.startsWith("/installer/room-plaque-requests"), visible: (role) => isPrivileged(role) },
   { href: "/installer/claim-recovery", label: "QR recovery", match: (p) => p.startsWith("/installer/claim-recovery"), visible: (role) => isPrivileged(role) || role === "INSTALLER" },
 ];

@@ -7,6 +7,7 @@ import { useQueryState } from "../../_staff/useQueryState";
 import { Badge, Button, EmptyState, Notice, PageHeader, SelectField, Skeleton, TextField } from "../../_staff/ui";
 import { formatDateTime, formatRelative } from "../../_staff/portalCore";
 import { canViewHubInventory } from "../../../lib/companyHubInventoryCore";
+import HubUpdatesPanel from "./HubUpdatesPanel";
 import { LIFECYCLE_OPTIONS, ONLINE_OPTIONS, lifecycleTone, onlineLabel, onlineTone, updateStatusLabel, updateStatusTone } from "../../_staff/hubInventoryView";
 
 export type HubListItem = {
@@ -110,7 +111,7 @@ export default function HubsClient() {
   const items = data?.items ?? [];
   const totalPages = data?.totalPages ?? 1;
   return <>
-    <PageHeader title="Hubs" description="Read-only view of every enrolled Hub. It shows what each Hub last reported to Dinodia. It does not give access to a Home, issue credentials or offer updates."
+    <PageHeader title="Hubs" description="Every enrolled Hub and what it last reported to Dinodia. It does not give access to a Home or issue credentials. Signed software updates are started, paused and stopped in Software updates below."
       actions={<Button onClick={() => setReload((n) => n + 1)} loading={loading} loadingLabel="Refreshing…">Refresh</Button>} />
     <form className="dn-hub-filters" role="search" aria-label="Find Hubs" onSubmit={submitSearch}>
       <TextField label="Search" hint="Hub reference, Home reference or city" value={draft} maxLength={64} onChange={(event) => setDraft(event.target.value)} autoComplete="off" />
@@ -164,5 +165,6 @@ export default function HubsClient() {
       </nav>
     </>}
     <p className="dn-sub">Counts show permanent property devices (each channel counted once) and active Home areas. Tenant-private, removed and retired devices are excluded.</p>
+    <HubUpdatesPanel />
   </>;
 }
