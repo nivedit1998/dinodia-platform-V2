@@ -96,7 +96,7 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
   }
 
   async function startWave() {
-    if (!preview || !checked) return;
+    if (!preview?.canStart || !checked || starting) return;
     const envelope = parseEnvelope();
     if (!envelope) return;
     setStarting(true);
@@ -104,7 +104,7 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
       body: JSON.stringify({ envelope, confirmManifestDigest: preview.summary.manifestDigest }) }, { fallback: "The wave could not be started.", reauth: true });
     setStarting(false);
     if (!response.ok) { if (!response.reauthDeclined) setResult({ tone: "danger", text: response.message }); return; }
-    const text = `Wave ${response.body.waveId} started for ${response.body.offers} Hub${response.body.offers === 1 ? "" : "s"}. Each Hub installs inside the signed window.`;
+    const text = `Wave ${response.body.waveId} started for ${response.body.offers} Hub${response.body.offers === 1 ? "" : "s"}. Check the progress below. Activation offers install inside the signed window.`;
     setResult({ tone: "success", text }); announce(text);
     setManifestText(""); setPreview(null); setChecked(false); setReload((n) => n + 1);
   }
@@ -125,7 +125,7 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
   const confirmRequest: ConfirmRequest | null = pending ? {
     title: pending.action === "revoke" ? "Stop this wave?" : pending.action === "pause" ? "Pause this wave?" : "Resume this wave?",
     body: pending.action === "revoke"
-      ? <>No Hub in wave <strong>{pending.waveId}</strong> will be offered this release again. A Hub already installing finishes or rolls back on its own. This cannot be undone; a new signed wave is needed to try again.</>
+      ? <>Dinodia will stop this wave from issuing fresh activation approvals. An approval already sent to a Hub can remain valid briefly. A Hub already installing finishes or rolls back on its own. This cannot be undone; a new signed wave is needed to try again.</>
       : pending.action === "pause" ? <>Hubs in wave <strong>{pending.waveId}</strong> stop receiving the offer on their next check-in. You can resume while the signed offer is still valid.</>
         : <>Hubs in wave <strong>{pending.waveId}</strong> will receive the offer again and install inside the signed window.</>,
     confirmLabel: pending.action === "revoke" ? "Stop wave" : pending.action === "pause" ? "Pause wave" : "Resume wave",
@@ -138,49 +138,28 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
       <h2 id="hub-updates-heading" style={{ margin: 0 }}>Software updates</h2>
       <Button small onClick={() => setReload((n) => n + 1)} loading={loading} loadingLabel="Refreshing…">Refresh updates</Button>
     </div>
-    <p className="dn-sub" style={{ margin: 0 }}>Each wave is one release signed on the release Mac for an exact list of Hubs. Hubs in a started wave install on their own inside the signed install window. Start the next wave only after every Hub in the last one is installed and confirmed.</p>
+    <p className="dn-sub" style={{ margin: 0 }}>Check rollout progress here. “Installed and confirmed” means Dinodia has received confirmation from the Hub.</p>
 
     {error && <Notice tone="danger" live="assertive" title="Updates could not be loaded">{error} <Button small onClick={() => setReload((n) => n + 1)}>Try again</Button></Notice>}
     {loading && !data && !error && <Skeleton lines={3} />}
     {data && data.offersEnabled === false && <Notice tone="info" title="Signed updates are switched off">Hubs are not offered any release. Starting a wave is unavailable until signed updates are enabled for the Platform.</Notice>}
     {result && <Notice tone={result.tone} live={result.tone === "danger" ? "assertive" : "polite"} onDismiss={() => setResult(null)}>{result.text}</Notice>}
 
-    {data && rollouts.length === 0 && !error && <EmptyState title="No rollouts yet">Started waves and each Hub&apos;s progress appear here.</EmptyState>}
-    {rollouts.map((rollout) => <div key={rollout.releaseId} className="dn-item">
-      <strong>Release {rollout.releaseVersion}</strong> <span className="dn-sub">({rollout.releaseId})</span>
-      <ul className="dn-list" aria-label={`Waves for release ${rollout.releaseVersion}`}>{rollout.waves.map((wave) => <li key={wave.waveId} className="dn-item">
-        <div className="dn-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-          <div><strong>Wave {wave.waveId}</strong> <Badge tone={WAVE_STATE[wave.state].tone}>{WAVE_STATE[wave.state].label}</Badge>{wave.stopRecommended && <> <Badge tone="danger">Stop recommended</Badge></>}</div>
-          <div className="dn-row" style={{ gap: 8 }}>
-            {wave.state === "LIVE" && <Button small onClick={() => setPending({ releaseId: rollout.releaseId, waveId: wave.waveId, action: "pause" })}>Pause</Button>}
-            {wave.state === "PAUSED" && isCxo && <Button small onClick={() => setPending({ releaseId: rollout.releaseId, waveId: wave.waveId, action: "resume" })}>Resume</Button>}
-            {(wave.state === "LIVE" || wave.state === "PAUSED") && <Button small variant="danger" onClick={() => setPending({ releaseId: rollout.releaseId, waveId: wave.waveId, action: "revoke" })}>Stop wave</Button>}
-          </div>
-        </div>
-        <KeyValues items={[
-          { label: "Install window", value: wave.approval.installWindow },
-          { label: "Offer valid until", value: <><time dateTime={wave.expiresAt}>{formatDateTime(wave.expiresAt)}</time> ({formatRelative(wave.expiresAt, now)})</> },
-          { label: "Hubs", value: Object.entries(wave.counts).map(([key, count]) => `${count} ${PROGRESS_LABEL[key as Progress].toLowerCase()}`).join(" · ") },
-          { label: "Manifest digest", value: <code>{wave.approval.manifestDigest.slice(0, 16)}…</code> },
-        ]} />
-        <ul className="dn-list" aria-label={`Hubs in wave ${wave.waveId}`}>{wave.hubs.map((hub) => <li key={hub.offerId} className="dn-row" style={{ gap: 8, flexWrap: "wrap" }}>
-          <code>{hub.hubSerial}</code> <Badge tone={progressTone(hub.progress)}>{PROGRESS_LABEL[hub.progress]}</Badge>
-          {hub.resultCode && <span className="dn-sub">Result: {hub.resultCode}</span>}
-          <span className="dn-sub">{hub.updateStatusAt ? <>Last update report {formatRelative(hub.updateStatusAt, now)}</> : "No update report yet"}</span>
-        </li>)}</ul>
-      </li>)}</ul>
-    </div>)}
-
-    {isCxo && data?.offersEnabled && <div className="dn-item dn-stack">
-      <h3 style={{ margin: 0 }}>Start a wave</h3>
-      <p className="dn-sub" style={{ margin: 0 }}>Paste the signed manifest for the next wave. Nothing starts until you have checked the exact Hubs, release and window below. At most {data.maxWaveHubs ?? 1} Hub{(data.maxWaveHubs ?? 1) === 1 ? "" : "s"} per wave are allowed right now.</p>
+    {isCxo && data?.offersEnabled && <details className="dn-item dn-stack">
+      <summary><strong>Prepare a new update wave</strong></summary>
+      <p className="dn-sub" style={{ margin: 0 }}>A wave is a group of Hubs receiving the same signed release. The current limit is {data.maxWaveHubs ?? 1} Hub{(data.maxWaveHubs ?? 1) === 1 ? "" : "s"} per wave.</p>
+      <ol>
+        <li>Sign the update on the release Mac using the YubiKey.</li>
+        <li>Paste the signed JSON below and check which Hubs are ready.</li>
+        <li>Confirm the release, Hubs and install window before starting.</li>
+      </ol>
       <TextAreaField label="Signed manifest" hint="The manifest.<wave>.json file produced and verified on the release Mac" value={manifestText} rows={6} maxLength={20000}
-        onChange={(event) => { setManifestText(event.target.value); setPreview(null); setChecked(false); }} error={previewError || undefined} spellCheck={false} />
-      <div><Button onClick={() => void runPreview()} loading={previewing} loadingLabel="Checking…" disabled={!manifestText.trim()}>Check manifest</Button></div>
+        disabled={previewing || starting} onChange={(event) => { setManifestText(event.target.value); setPreview(null); setPreviewError(""); setChecked(false); }} error={previewError || undefined} spellCheck={false} />
+      <div><Button onClick={() => void runPreview()} loading={previewing} loadingLabel="Checking…" disabled={!manifestText.trim()}>Check update and Hubs</Button></div>
       {preview && <div className="dn-stack">
         <KeyValues items={[
           { label: "Release", value: `${preview.summary.releaseVersion} (${preview.summary.releaseId}), sequence ${preview.summary.sequence}` },
-          { label: "Wave", value: preview.waveId },
+          { label: "Update action", value: preview.summary.mode === "STAGE" ? "Download and prepare" : "Install in the update window" },
           { label: "Install window", value: preview.summary.installWindow },
           { label: "Not before", value: preview.summary.notBefore ? formatDateTime(preview.summary.notBefore) : "Immediately" },
           { label: "Offer valid until", value: formatDateTime(preview.summary.offerValidUntil) },
@@ -191,11 +170,39 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
         </li>)}</ul>
         {preview.blocker && <Notice tone="danger" title="This wave cannot start">{REASON_LABEL[preview.blocker] ?? preview.blocker}</Notice>}
         {preview.canStart && <>
-          <Checkbox checked={checked} onChange={setChecked} label={<>I checked the Hubs, release, install window and validity above. Every listed Hub will install on its own inside the window.</>} />
+          <Checkbox checked={checked} onChange={setChecked} label={<>I checked the Hubs, release, install window and validity above. {preview.summary.mode === "STAGE" ? "This wave prepares the update without installing it." : "Eligible Hubs install automatically inside the window."}</>} />
           <div><Button variant="primary" disabled={!checked} loading={starting} loadingLabel="Starting…" onClick={() => void startWave()}>Start wave for {preview.targets.length} Hub{preview.targets.length === 1 ? "" : "s"}</Button></div>
         </>}
       </div>}
-    </div>}
+    </details>}
+
+    <h3 style={{ marginBottom: 0 }}>Rollout progress</h3>
+    {data && rollouts.length === 0 && !error && <EmptyState title="No rollouts yet">Started waves and each Hub&apos;s progress appear here.</EmptyState>}
+    {rollouts.map((rollout) => <div key={rollout.releaseId} className="dn-item">
+      <strong>Release {rollout.releaseVersion}</strong> <span className="dn-sub">({rollout.releaseId})</span>
+      <ul className="dn-list" aria-label={`Waves for release ${rollout.releaseVersion}`}>{rollout.waves.map((wave) => <li key={wave.waveId} className="dn-item">
+        <div className="dn-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+          <div><strong>Wave {wave.waveId}</strong> <Badge tone={WAVE_STATE[wave.state].tone}>{WAVE_STATE[wave.state].label}</Badge>{wave.stopRecommended && <> <Badge tone="danger">Stop recommended</Badge></>}</div>
+          <div className="dn-row" style={{ gap: 8 }}>
+            {wave.state === "LIVE" && <Button small onClick={() => setPending({ releaseId: rollout.releaseId, waveId: wave.waveId, action: "pause" })}>Pause wave</Button>}
+            {wave.state === "PAUSED" && isCxo && <Button small onClick={() => setPending({ releaseId: rollout.releaseId, waveId: wave.waveId, action: "resume" })}>Resume wave</Button>}
+            {(wave.state === "LIVE" || wave.state === "PAUSED") && <Button small variant="danger" onClick={() => setPending({ releaseId: rollout.releaseId, waveId: wave.waveId, action: "revoke" })}>Stop wave</Button>}
+          </div>
+        </div>
+        <KeyValues items={[
+          { label: "Install window", value: wave.approval.installWindow },
+          { label: "Offer valid until", value: <><time dateTime={wave.expiresAt}>{formatDateTime(wave.expiresAt)}</time> ({formatRelative(wave.expiresAt, now)})</> },
+          { label: "Hubs", value: Object.entries(wave.counts).map(([key, count]) => `${count} ${PROGRESS_LABEL[key as Progress].toLowerCase()}`).join(" · ") },
+          { label: "Manifest digest", value: <code>{wave.approval.manifestDigest.slice(0, 16)}…</code> },
+        ]} />
+        <ul className="dn-list" aria-label={`Hubs in wave ${wave.waveId}`}>{wave.hubs.map((hub) => <li key={hub.offerId} className="dn-row" style={{ gap: 8, flexWrap: "wrap" }}>
+          <code>{hub.hubSerial}</code> <Badge tone={progressTone(hub.progress)}>{wave.approval.mode === "STAGE" && hub.progress === "DOWNLOADED" ? "Ready for installation approval" : PROGRESS_LABEL[hub.progress]}</Badge>
+          {hub.resultCode && <span className="dn-sub">Result: {hub.resultCode}</span>}
+          <span className="dn-sub">{hub.updateStatusAt ? <>Last update report {formatRelative(hub.updateStatusAt, now)}</> : "No update report yet"}</span>
+        </li>)}</ul>
+      </li>)}</ul>
+    </div>)}
+
     <ConfirmDialog request={confirmRequest} busy={acting} onCancel={() => setPending(null)} onConfirm={() => void confirmAction()} />
   </section>;
 }

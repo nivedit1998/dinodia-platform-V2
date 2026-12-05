@@ -60,8 +60,8 @@ export default function HubDetailClient({ hubId }: { hubId: string }) {
   const hub = data?.hub;
   return <>
     <PageHeader title={hub ? hub.reference : "Hub details"} back={back}
-      description="Read-only. This page shows what the Hub last reported to Dinodia. It does not give access to the Home, issue credentials or offer updates."
-      actions={<Button onClick={() => setReload((n) => n + 1)} loading={loading} loadingLabel="Refreshing…">Refresh</Button>} />
+      description="Check the Hub’s connection, installed software and latest update report."
+      actions={<Button onClick={() => setReload((n) => n + 1)} loading={loading} loadingLabel="Refreshing…">Refresh Hub details</Button>} />
     {error && (error.notFound
       ? <EmptyState title="Hub not found" action={<LinkButton href={back.href}>Back to all Hubs</LinkButton>}>This Hub does not exist or is no longer listed.</EmptyState>
       : <Notice tone="danger" live="assertive" title="This Hub could not be loaded">{error.message} <Button small onClick={() => setReload((n) => n + 1)}>Try again</Button></Notice>)}
@@ -84,7 +84,7 @@ export default function HubDetailClient({ hubId }: { hubId: string }) {
         <p className="dn-sub">Online status, sync and updates are separate signals. One can be healthy while another is not.</p>
         <KeyValues items={[
           { label: "Online status", value: <Badge tone={onlineTone(hub.heartbeat.state)}>{onlineLabel(hub.heartbeat.state)}</Badge> },
-          { label: "Last accepted heartbeat", value: when(hub.heartbeat.lastAcceptedAt, now, "None accepted yet") },
+          { label: "Last Hub check-in", value: when(hub.heartbeat.lastAcceptedAt, now, "None accepted yet") },
           { label: "Last successful sync", value: when(hub.sync.lastSuccessfulAt, now, "Never") },
           { label: "Accepted sync sequence", value: hub.syncDetail.acceptedSequence },
           { label: "Waiting to send", value: hub.sync.queueReport === "FRESH" ? `${hub.sync.queueDepth ?? 0} event${hub.sync.queueDepth === 1 ? "" : "s"}` : hub.sync.queueReport === "STALE" ? "Report is out of date" : "Not reported" },
@@ -95,9 +95,10 @@ export default function HubDetailClient({ hubId }: { hubId: string }) {
       </Card>
       <Card label="Software">
         <h2 className="dn-hub-h2">Software</h2>
-        <p className="dn-sub">The installed version is the last version the Hub reported. An update attempt is shown separately and never changes it.</p>
+        <p className="dn-sub">The installed version comes from the Hub’s last report. Follow the rollout to see whether a newer release is waiting, installing or confirmed.</p>
+        <LinkButton href="/installer/hubs#hub-updates-heading" small>View rollout progress</LinkButton>
         <KeyValues items={[
-          { label: "Installed OS (last reported)", value: <><strong>{hub.installedOs.display}</strong>{hub.installedOs.mapped && <div className="dn-sub">Internal version {hub.installedOs.internal}</div>}{!hub.installedOs.reported && <div className="dn-sub">The Hub has not reported its software version.</div>}</> },
+          { label: "Installed version", value: <><strong>{hub.installedOs.display}</strong>{hub.installedOs.mapped && <div className="dn-sub">Internal version {hub.installedOs.internal}</div>}{!hub.installedOs.reported && <div className="dn-sub">The Hub has not reported its software version.</div>}</> },
           { label: "Latest update report", value: <><Badge tone={updateStatusTone(hub.update.status)}>{updateStatusLabel(hub.update.status)}</Badge><div className="dn-sub">{hub.update.reportedAt ? when(hub.update.reportedAt, now, "") : "No report time recorded"}</div></> },
           { label: "Update phase", value: hub.update.phase.toLowerCase().replace(/_/g, " ") },
           { label: "Updater trust", value: hub.update.trustState.toLowerCase().replace(/_/g, " ") },

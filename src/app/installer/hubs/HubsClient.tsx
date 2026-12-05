@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useStaff } from "../../_staff/StaffProvider";
 import { useQueryState } from "../../_staff/useQueryState";
-import { Badge, Button, EmptyState, Notice, PageHeader, SelectField, Skeleton, TextField } from "../../_staff/ui";
+import { Badge, Button, EmptyState, LinkButton, Notice, PageHeader, SelectField, Skeleton, TextField } from "../../_staff/ui";
 import { formatDateTime, formatRelative } from "../../_staff/portalCore";
 import { canViewHubInventory } from "../../../lib/companyHubInventoryCore";
 import HubUpdatesPanel from "./HubUpdatesPanel";
@@ -27,7 +27,7 @@ export function LastOnline({ item, now }: { item: Pick<HubListItem, "heartbeat" 
   const { heartbeat, sync } = item;
   return <div className="dn-stack" style={{ gap: 4 }}>
     <div><Badge tone={onlineTone(heartbeat.state)}>{onlineLabel(heartbeat.state)}</Badge></div>
-    <div className="dn-sub">Last heartbeat: {heartbeat.lastAcceptedAt ? <><time dateTime={heartbeat.lastAcceptedAt}>{formatDateTime(heartbeat.lastAcceptedAt)}</time> ({formatRelative(heartbeat.lastAcceptedAt, now)})</> : "none accepted"}</div>
+    <div className="dn-sub">Last check-in: {heartbeat.lastAcceptedAt ? <><time dateTime={heartbeat.lastAcceptedAt}>{formatDateTime(heartbeat.lastAcceptedAt)}</time> ({formatRelative(heartbeat.lastAcceptedAt, now)})</> : "none accepted"}</div>
     <div className="dn-sub">Last successful sync: {sync.lastSuccessfulAt ? <><time dateTime={sync.lastSuccessfulAt}>{formatDateTime(sync.lastSuccessfulAt)}</time> ({formatRelative(sync.lastSuccessfulAt, now)})</> : "never"}</div>
     {(sync.errorCode || sync.gapDetected || sync.criticalBacklog) && <div className="dn-sub">Sync needs attention: {[sync.errorCode, sync.gapDetected ? "gap detected" : "", sync.criticalBacklog ? "critical backlog" : ""].filter(Boolean).join(", ")}.</div>}
   </div>;
@@ -111,8 +111,13 @@ export default function HubsClient() {
   const items = data?.items ?? [];
   const totalPages = data?.totalPages ?? 1;
   return <>
-    <PageHeader title="Hubs" description="Every enrolled Hub and what it last reported to Dinodia. It does not give access to a Home or issue credentials. Signed software updates are started, paused and stopped in Software updates below."
-      actions={<Button onClick={() => setReload((n) => n + 1)} loading={loading} loadingLabel="Refreshing…">Refresh</Button>} />
+    <PageHeader title="Hubs" description="See which Hubs are online, what software they run and whether an update needs attention."
+      actions={<Button onClick={() => setReload((n) => n + 1)} loading={loading} loadingLabel="Refreshing…">Refresh Hub list</Button>} />
+    <nav className="dn-row" aria-label="Hubs sections" style={{ flexWrap: "wrap", gap: 8 }}>
+      <LinkButton small href="#hub-inventory-heading">Find a Hub</LinkButton>
+      <LinkButton small href="#hub-updates-heading">Manage software updates</LinkButton>
+    </nav>
+    <h2 id="hub-inventory-heading" style={{ marginBottom: 4 }}>Hub inventory</h2>
     <form className="dn-hub-filters" role="search" aria-label="Find Hubs" onSubmit={submitSearch}>
       <TextField label="Search" hint="Hub reference, Home reference or city" value={draft} maxLength={64} onChange={(event) => setDraft(event.target.value)} autoComplete="off" />
       <SelectField label="Lifecycle" value={lifecycle} onChange={(event) => { setPageText("1"); setLifecycle(event.target.value); }}>
@@ -137,7 +142,7 @@ export default function HubsClient() {
       <div className="dn-hub-table-wrap">
         <table className="dn-hub-table">
           <caption className="dn-sr">Hubs, one row per Hub</caption>
-          <thead><tr><th scope="col">Hub / Home</th><th scope="col">Installed OS</th><th scope="col">Last online</th><th scope="col">Devices</th><th scope="col">Areas</th><th scope="col">Latest update</th></tr></thead>
+          <thead><tr><th scope="col">Hub / Home</th><th scope="col">Installed version</th><th scope="col">Connection</th><th scope="col">Devices</th><th scope="col">Areas</th><th scope="col">Latest update</th></tr></thead>
           <tbody>{items.map((item) => <tr key={item.id}>
             <td><HomeCell item={item} listQuery={listQuery} /></td>
             <td><OsCell item={item} /></td>
@@ -151,8 +156,8 @@ export default function HubsClient() {
       <ul className="dn-list dn-hub-cards" aria-label="Hubs">{items.map((item) => <li key={item.id} className="dn-item">
         <HomeCell item={item} listQuery={listQuery} />
         <dl className="dn-kv" style={{ marginTop: 12 }}>
-          <div><dt>Installed OS</dt><dd><OsCell item={item} /></dd></div>
-          <div><dt>Last online</dt><dd><LastOnline item={item} now={now} /></dd></div>
+          <div><dt>Installed version</dt><dd><OsCell item={item} /></dd></div>
+          <div><dt>Connection</dt><dd><LastOnline item={item} now={now} /></dd></div>
           <div><dt>Permanent property devices</dt><dd>{item.counts.propertyDevices}</dd></div>
           <div><dt>Active Home areas</dt><dd>{item.counts.activeAreas === null ? "Not applicable" : item.counts.activeAreas}</dd></div>
           <div><dt>Latest update</dt><dd><UpdateCell item={item} now={now} /></dd></div>
