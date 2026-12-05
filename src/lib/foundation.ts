@@ -12,6 +12,7 @@ export const STAGE1_MODEL_COUNT = 40;
 export const REQUIRED_MIGRATION = '20261003000000_native_v2_stage3_domain_schema';
 export const REQUIRED_MODEL_COUNT = 65;
 export const COMPATIBLE_ADDITIVE_MIGRATIONS: Readonly<Record<string, string>> = Object.freeze({
+  '20261122010000_hub_update_offers': '8c6383844e0b2dbae30e70dca60065ea6ab618424a4e1fbb694461a825df2f3e',
   '20261103010000_native_operations_due_gate': 'b76579761e52e9e2076b6f6801e67c2c7c8a8c5f8822ba694ad1c4115e36af81',
   '20261031010000_two_step_verification': '879e187e834a94deeddf37d7d835fedfc5951dd024b72ca724a0e34b775dbb2a',
   '20261030010000_alexa_auto_scope': '109967a185bde451b496b13c5614cf4870eb306ab81131c7a91a159e7ab2a3f5',
@@ -79,5 +80,7 @@ export function isSchemaReady(migrations: readonly CompletedMigration[], modelCo
   if (hasLogicalDevices && (!hasStage8 || !hasAnalyticsIntervals || !hasRoomPlaques
     || !newer.some(migration => migration.migration_name === '20261024103000_state_evidence_policy'))) return false;
   if (newer.some(migration => migration.migration_name === '20261024103000_state_evidence_policy') && !hasAnalyticsIntervals) return false;
-  return modelCount === REQUIRED_MODEL_COUNT + (hasStage5 ? 1 : 0) + (hasProspectiveRoomAccess ? 1 : 0) + (hasStage12Alexa ? 8 : 0) + (hasAnalyticsIntervals ? 2 : 0) + (hasRoomPlaques ? 2 : 0) + (hasLogicalDevices ? 1 : 0) + (hasCalendarDays ? 2 : 0) + (hasStateDays ? 1 : 0);
+  // OTA release offers: one additive table (HubUpdateOffer); no existing table or column changes.
+  const hasHubUpdateOffers = newer.some(migration => migration.migration_name === '20261122010000_hub_update_offers');
+  return modelCount === REQUIRED_MODEL_COUNT + (hasStage5 ? 1 : 0) + (hasProspectiveRoomAccess ? 1 : 0) + (hasStage12Alexa ? 8 : 0) + (hasAnalyticsIntervals ? 2 : 0) + (hasRoomPlaques ? 2 : 0) + (hasLogicalDevices ? 1 : 0) + (hasCalendarDays ? 2 : 0) + (hasStateDays ? 1 : 0) + (hasHubUpdateOffers ? 1 : 0);
 }

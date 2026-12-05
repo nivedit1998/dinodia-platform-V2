@@ -145,6 +145,22 @@ test('readiness accepts the exact Stage 3 head plus only reviewed additive migra
   assert.equal(isSchemaReady(stage4, REQUIRED_MODEL_COUNT, '0'.repeat(64)), false);
 });
 
+test('readiness accepts the reviewed additive OTA offer migration only with its exact checksum and exactly one more table', () => {
+  const { REQUIRED_MIGRATION, REQUIRED_MODEL_COUNT, COMPATIBLE_ADDITIVE_MIGRATIONS, isSchemaReady } = loadFoundationRuntime();
+  const name = '20261122010000_hub_update_offers';
+  const sql = fs.readFileSync(`prisma/migrations/${name}/migration.sql`);
+  assert.equal(COMPATIBLE_ADDITIVE_MIGRATIONS[name], createHash("sha256").update(sql).digest('hex'), 'the registered checksum is the migration file');
+  assert.doesNotMatch(sql.toString('utf8'), /\b(DROP|ALTER\s+TABLE\s+public\."(?!HubUpdateOffer")|ALTER\s+COLUMN|RENAME)\b/i, 'additive only: no change to any existing table');
+  const stage3Checksum = 'b'.repeat(64);
+  const base = [{ migration_name: REQUIRED_MIGRATION, checksum: stage3Checksum }];
+  const offers = { migration_name: name, checksum: COMPATIBLE_ADDITIVE_MIGRATIONS[name] };
+  assert.equal(isSchemaReady([offers, ...base], REQUIRED_MODEL_COUNT + 1, stage3Checksum), true, 'the OTA offer table is accepted (the previous runtime stays ready on the new schema)');
+  assert.equal(isSchemaReady(base, REQUIRED_MODEL_COUNT, stage3Checksum), true, 'the new runtime stays ready before the migration is applied');
+  assert.equal(isSchemaReady([offers, ...base], REQUIRED_MODEL_COUNT, stage3Checksum), false, 'the OTA offer migration must add exactly one table');
+  assert.equal(isSchemaReady([offers, ...base], REQUIRED_MODEL_COUNT + 2, stage3Checksum), false, 'no unexplained extra table');
+  assert.equal(isSchemaReady([{ ...offers, checksum: '0'.repeat(64) }, ...base], REQUIRED_MODEL_COUNT + 1, stage3Checksum), false, 'an unreviewed OTA offer checksum fails closed');
+});
+
 test('Stage 10 repairs the existing analytics BEFORE trigger to preserve valid rows', () => {
   const sql = fs.readFileSync('prisma/migrations/20261008130000_stage10_analytics_maintenance_tasks/migration.sql', 'utf8');
   assert.match(sql, /CREATE OR REPLACE FUNCTION "enforce_native_history_device_class"\(\)/);
