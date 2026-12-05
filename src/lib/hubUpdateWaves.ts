@@ -113,6 +113,8 @@ export async function startHubUpdateWave(tx: Db, actor: { id: string; role: stri
 
 /** Pause, resume or stop every offer in one wave. Stop (revoke) and pause are allowed to CXO and Senior Operations Manager. */
 export async function transitionHubUpdateWave(tx: Db, actor: { id: string; role: string }, releaseId: string, waveId: string, action: WaveAction, now = new Date()) {
+  // Resuming re-opens a path to production Homes: CXO only (also enforced by the route).
+  if (action === 'resume' && actor.role !== 'CXO') throw new Stage1AuthError(403, 'employee_role_denied');
   const rows = await tx.hubUpdateOffer.findMany({ where: { releaseId, attemptId: waveId }, include: { hubInstallation: { select: { homeId: true } } } });
   if (!rows.length) throw new Stage1AuthError(404, 'hub_update_wave_unavailable');
   const next = action === 'pause' ? 'PAUSED' : action === 'resume' ? 'OFFERED' : 'REVOKED';

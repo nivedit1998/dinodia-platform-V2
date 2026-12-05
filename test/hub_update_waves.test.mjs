@@ -147,6 +147,7 @@ test('pause and stop act on the whole wave for CXO and operations manager; stopp
   assert.equal(paused.changed, 2); assert.ok(db.rows.every((r) => r.state === 'PAUSED'));
   let list = await waves.listHubUpdateRollouts(db, NOW);
   assert.equal(list[0].waves[0].state, 'PAUSED');
+  await assert.rejects(() => waves.transitionHubUpdateWave(db, OPS, env.payload.releaseId, 'wave-1', 'resume', NOW), { code: 'employee_role_denied' }, 'Senior Ops cannot resume, even if called outside the route');
   assert.equal((await waves.transitionHubUpdateWave(db, CXO, env.payload.releaseId, 'wave-1', 'resume', NOW)).changed, 2);
   assert.equal((await waves.transitionHubUpdateWave(db, OPS, env.payload.releaseId, 'wave-1', 'revoke', NOW)).changed, 2);
   assert.ok(db.rows.every((r) => r.state === 'REVOKED'));
