@@ -53,3 +53,21 @@ test('stable incident key cannot change source target or kind',async()=>{
   await assert.rejects(apply(h.tx,input(incidentEvent({kind:'hub_network_unavailable',revision:2}))),{code:'hub_sync_incident_source_conflict'});
   await assert.rejects(apply(h.tx,input(incidentEvent({device:null,kind:'integration_offline',revision:2}))),{code:'hub_sync_incident_kind_conflict'});
 });
+function updateEvent({phase='active',trustState='ready',revision=5}={}){
+  return{id:'44444444-4444-4444-8444-444444444444',sequence:revision,type:'update.status',aggregateId:'update',critical:false,occurredAt:'2026-12-07T10:00:00.000Z',
+    payload:{revision,trustState,phase,activeReleaseVersion:'2.0.9',attemptId:null,releaseId:'native-v2-5d5bc714157b247a57cfe0eb',attemptPhase:null,resultCode:null,updatedAt:'2026-10-26T12:00:00.000Z',busy:false}};
+}
+function updateHarness(){
+  const saved=[];
+  return{saved,tx:{hubInstallation:{
+    findUnique:async()=>({updateStatusRevision:1,updaterTrustState:'READY',updatePhase:'idle',updateAttemptId:null,updateReleaseId:null,activeReleaseVersion:null,updateResultCode:null,updateStatusAt:null,updateBusy:false}),
+    update:async({data})=>{saved.push(data);return{};}}}};
+}
+test('7 Dec 2026: a ready updater in phase active is accepted (sync was blocked for 8 h)',async()=>{
+  const h=updateHarness();await apply(h.tx,input(updateEvent()));
+  assert.equal(h.saved.length,1);assert.equal(h.saved[0].updatePhase,'active');assert.equal(h.saved[0].updaterTrustState,'READY');
+});
+test('an unprovisioned updater still cannot report active',async()=>{
+  const h=updateHarness();await assert.rejects(apply(h.tx,input(updateEvent({trustState:'unprovisioned'}))),{code:'hub_sync_update_untrusted_active'});
+  assert.equal(h.saved.length,0);
+});

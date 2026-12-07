@@ -837,7 +837,7 @@ async function applyHubSyncEventInner(tx: Prisma.TransactionClient, input: SyncE
         invalid('hub_sync_update_status_terminal', 'A terminal updater attempt cannot return to an active phase');
       }
     }
-    if (phase === 'active' && trustState !== 'ready') invalid('hub_sync_update_untrusted_active', 'An untrusted updater cannot report a release as active');
+    if (phase === 'active' && trustState !== 'READY') invalid('hub_sync_update_untrusted_active', 'An untrusted updater cannot report a release as active');
     await tx.hubInstallation.update({ where: { id: hubInstallationId }, data: {
       updateStatusRevision: revision,
       updaterTrustState: trustState,
