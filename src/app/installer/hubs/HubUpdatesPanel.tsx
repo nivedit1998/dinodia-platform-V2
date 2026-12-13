@@ -252,7 +252,7 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
       <strong>Release {rollout.releaseVersion}</strong> <span className="dn-sub">({rollout.releaseId})</span>
       <ul className="dn-list" aria-label={`Waves for release ${rollout.releaseVersion}`}>{rollout.waves.map((wave) => <li key={wave.waveId} className="dn-item">
         <div className="dn-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-          <div><strong>Wave {wave.waveId}</strong> <Badge tone={WAVE_STATE[wave.state].tone}>{WAVE_STATE[wave.state].label}</Badge>{wave.stopRecommended && <> <Badge tone="danger">Stop recommended</Badge></>}</div>
+          <div><strong>Wave {wave.waveId}</strong> <Badge tone={WAVE_STATE[wave.state].tone}>{WAVE_STATE[wave.state].label}</Badge>{wave.stopRecommended && wave.canStop && <> <Badge tone="danger">Stop recommended</Badge></>}</div>
           <div className="dn-row" style={{ gap: 8 }}>
             {wave.state === "LIVE" && <Button small onClick={() => setPending({ releaseId: rollout.releaseId, waveId: wave.waveId, action: "pause" })}>Pause wave</Button>}
             {wave.state === "PAUSED" && isCxo && <Button small onClick={() => setPending({ releaseId: rollout.releaseId, waveId: wave.waveId, action: "resume" })}>Resume wave</Button>}
@@ -260,7 +260,7 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
           </div>
         </div>
         {STATE_NOTE[wave.state] && <p className="dn-sub" style={{ margin: 0 }}>{STATE_NOTE[wave.state]}</p>}
-        {wave.expansionBlock && <Notice tone={wave.expansionBlock === "failed" ? "danger" : "info"} title="This release cannot go to other Hubs yet">
+        {wave.expansionBlock && !(wave.expansionBlock === "not_confirmed" && (wave.state === "LIVE" || wave.state === "PAUSED")) && <Notice tone={wave.expansionBlock === "failed" ? "danger" : "info"} title="This release cannot go to other Hubs yet">
           {wave.expansionBlock === "failed" ? "It failed, rolled back or went silent on a Hub in this wave. Stopping or expiry does not clear this." : "A Hub in this wave has not confirmed the release."} A new signed wave for the same Hub is still allowed.{wave.canOverride && !isCxo ? " Only the CXO can override this." : ""}
           {wave.canOverride && isCxo && override?.waveId !== wave.waveId && <> <Button small onClick={() => { setOverride({ releaseId: rollout.releaseId, waveId: wave.waveId }); setReason(""); }}>Override for other Hubs…</Button></>}
         </Notice>}
