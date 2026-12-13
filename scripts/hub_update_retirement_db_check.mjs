@@ -88,7 +88,7 @@ try {
     for (const [col, v] of Object.entries(overrides)) values[col] = v;
     return psql(`SET session_replication_role = replica; INSERT INTO public."${table}" (${Object.keys(values).map((c) => `"${c}"`).join(',')}) VALUES (${Object.values(values).join(',')}) RETURNING id`).split('\n').find((l) => /^[0-9a-f-]{36}$/.test(l));
   };
-  const serials = ['PI-EXPIRED', 'PI-CONFIRMED', 'PI-PAUSED', 'PI-UNRESOLVED', 'PI-FRESH', 'PI-RACE'];
+  const serials = ['PI-EXPIRED', 'PI-CONFIRMED', 'PI-PAUSED', 'PI-UNRESOLVED', 'PI-FRESH', 'PI-RACE', 'PI-SAFE', 'PI-SAFE-2'];
   const hubs = Object.fromEntries(serials.map((serial) => [serial, fill('HubInstallation', { homeId: `'${fill('Home', {})}'`, manufacturingIdentityId: `'${fill('HubManufacturingIdentity', { serialNumber: `'${serial}'` })}'`, serialNumberSnapshot: `'${serial}'`, state: `'ACTIVE'`, lifecycleStatus: `'ACTIVE'`, updaterTrustState: `'READY'`, activeReleaseVersion: `'2.0.3'` })]));
   const RELEASE = 'native-v2-aaaaaaaaaaaaaaaaaaaaaaaa';
   const oldRow = (serial, { state = 'OFFERED', attempt, expires = "now() + interval '1 day'", delivered = true }) => psql(`INSERT INTO public."HubUpdateOffer" ("hubInstallationId","releaseId","releaseVersion","attemptId","sequence","mode","state","envelope","manifestDigest","artifactSha256","expiresAt","createdByEmployeeId","offerCount","lastOfferedAt")
@@ -213,6 +213,108 @@ try {
   assert.equal(preview.canStart, true, JSON.stringify(preview));
   assert.equal(await db.auditEvent.count({ where: { action: 'hub_update_expansion_override' } }), 1);
   step('Stop cannot clear the gate; an audited CXO override can');
+
+  // ---- 4. the same-Hub interlock against the real database (§15.ag finding 1) ------------------------
+  const SAFE = 'native-v2-eeeeeeeeeeeeeeeeeeeeeeee';
+  const safeId = hubs['PI-SAFE'];
+  let sequence = 10;
+  const reading = (askedAt, extra = {}) => ({ askedAt, busy: false, manualRecovery: false, deferred: false, phase: 'idle', phaseDetail: 'idle', resultCode: null, ...extra });
+  const unresolved = async (serial, attemptId) => {
+    const row = await db.hubUpdateOffer.findFirstOrThrow({ where: { attemptId, hubInstallationId: hubs[serial] }, include: { hubInstallation: { select: lifecycle.HUB_EVIDENCE_SELECT } } });
+    return lifecycle.activationUnresolved(row, row.hubInstallation);
+  };
+  const later = async (serial, attemptId) => new Date((await rowOf(attemptId, serial)).authorizedAt.getTime() + lifecycle.OTA_OBSERVATION_SETTLE_MS + 1);
+  const open = async (serials, attemptId) => { sequence += 1; await start(envelope(serials, attemptId, sequence, SAFE)); return rowOf(attemptId, serials[0]); };
+  const revoke = (attemptId) => tx((t) => waves.transitionHubUpdateWave(t, OPS, SAFE, attemptId, 'revoke'));
+  const settle = async (attemptId, serial = 'PI-SAFE') => {
+    await lifecycle.recordRestObservation(db, hubs[serial], reading(await later(serial, attemptId)));
+    assert.equal(await unresolved(serial, attemptId), false);
+  };
+  const reasonFor = async (serial) => { sequence += 1; return (await waves.previewHubUpdateWave(db, envelope([serial], `probe-${sequence}`, sequence, SAFE))).targets[0].reason; };
+
+  // Issuance racing Pause and Stop: a lease that went out is always recorded and always blocks.
+  const seen = { leased: 0, refused: 0 };
+  for (const [index, action] of ['pause', 'revoke', 'pause', 'revoke', 'pause', 'revoke', 'pause', 'revoke'].entries()) {
+    const attemptId = `issue-${index}`;
+    await open(['PI-SAFE'], attemptId);
+    const act = () => tx((t) => waves.transitionHubUpdateWave(t, OPS, SAFE, attemptId, action));
+    const jobs = index % 4 < 2 ? [offers.selectOfferForHub(db, { id: safeId }), act()] : [act(), offers.selectOfferForHub(db, { id: safeId })];
+    const settled = await Promise.allSettled(jobs);
+    const lease = settled[index % 4 < 2 ? 0 : 1];
+    const row = await rowOf(attemptId);
+    if (lease.status === 'fulfilled' && lease.value) { seen.leased += 1; assert.ok(row.authorizedAt, 'a lease that was handed out is recorded'); assert.equal(await unresolved('PI-SAFE', attemptId), true); }
+    else seen.refused += 1;
+    if (row.state === 'OFFERED') await act(); // the transition lost a serialisation race: the operator retries
+    assert.equal(await offers.selectOfferForHub(db, { id: safeId }), null, 'nothing is issued after the action committed');
+    if ((await rowOf(attemptId)).state === 'PAUSED') await revoke(attemptId);
+    if ((await rowOf(attemptId)).authorizedAt) await settle(attemptId);
+  }
+  step('lease issuance racing Pause and Stop', `${seen.leased} leased (recorded and blocking), ${seen.refused} refused`);
+
+  // Omitted, mismatched and stale evidence; then fresh evidence.
+  await open(['PI-SAFE'], 'silent');
+  await offers.selectOfferForHub(db, { id: safeId });
+  await revoke('silent');
+  await db.hubInstallation.update({ where: { id: safeId }, data: { updatePhase: 'idle', updateStatusAt: new Date(Date.now() - 86_400_000), lastSuccessfulSyncAt: new Date(Date.now() + 3_600_000) }, select: { id: true } });
+  await tx((t) => lifecycle.reconcileHubUpdateOffers(t, { hubInstallationIds: [safeId] }));
+  assert.equal(await reasonFor('PI-SAFE'), 'hub_activation_unresolved');
+  step('old idle status plus a later sync that carries no updater status', 'still blocked');
+  let revision = 100;
+  const report = (serial, payload) => tx(async (t) => {
+    const now = new Date(); revision += 1;
+    await ingestion.applyHubSyncEvent(t, { event: { type: 'update.status', payload: { revision, trustState: 'ready', busy: false, activeReleaseVersion: '2.0.3', updatedAt: new Date(now.getTime() - 1000).toISOString(), ...payload } },
+      homeId: 'unused', hubInstallationId: hubs[serial], streamId: 'stream', identityGeneration: 1, now, suppressedEventIds: new Set() });
+    await t.hubInstallation.update({ where: { id: hubs[serial] }, data: { lastSuccessfulSyncAt: now }, select: { id: true } });
+    await lifecycle.reconcileHubUpdateOffers(t, { hubInstallationIds: [hubs[serial]] }, now);
+  });
+  await report('PI-SAFE', { releaseId: SAFE, attemptId: 'issue-0', phase: 'rolled_back', resultCode: 'ROLLED_BACK' });
+  assert.equal(await reasonFor('PI-SAFE'), 'hub_activation_unresolved');
+  await report('PI-SAFE', { releaseId: 'native-v2-ffffffffffffffffffffffff', attemptId: 'silent', phase: 'failed', resultCode: 'SERVICE_STOP_FAILED' });
+  assert.equal(await reasonFor('PI-SAFE'), 'hub_activation_unresolved');
+  step('reports about another attempt or another release', 'still blocked');
+  const authorised = (await rowOf('silent')).authorizedAt;
+  assert.equal((await lifecycle.recordRestObservation(db, safeId, reading(new Date(authorised.getTime() + 30_000)))).proven, 0);
+  assert.equal((await lifecycle.recordRestObservation(db, safeId, reading(await later('PI-SAFE', 'silent'), { busy: true }))).proven, 0);
+  assert.equal((await lifecycle.recordRestObservation(db, safeId, reading(await later('PI-SAFE', 'silent')))).proven, 1);
+  assert.deepEqual([(await rowOf('silent')).restProof, await reasonFor('PI-SAFE')], ['OBSERVED', null]);
+  step('updater reading', 'too early or busy refused; a later at-rest reading unblocks and is recorded');
+
+  // A valid late report after Stop.
+  await open(['PI-SAFE'], 'late');
+  await offers.selectOfferForHub(db, { id: safeId });
+  await revoke('late');
+  await report('PI-SAFE', { releaseId: SAFE, attemptId: 'late', phase: 'rolled_back', resultCode: 'ROLLED_BACK' });
+  const lateRow = await rowOf('late');
+  assert.deepEqual([lateRow.state, lateRow.outcome, lateRow.restProof, await reasonFor('PI-SAFE')], ['REVOKED', 'ROLLED_BACK', 'TERMINAL', null]);
+  step('late valid report after Stop', 'outcome recorded, delivery not reopened, Hub unblocked');
+
+  // A reading being recorded while a new lease is issued: the row must end up unresolved if the lease went out.
+  await open(['PI-SAFE'], 'crossing');
+  await offers.selectOfferForHub(db, { id: safeId });
+  for (let i = 0; i < 6; i++) {
+    const old = new Date(Date.now() - 600_000);
+    await db.hubUpdateOffer.updateMany({ where: { attemptId: 'crossing' }, data: { authorizedAt: old, restProof: null, restProvenAt: null } });
+    const jobs = [() => lifecycle.recordRestObservation(db, safeId, reading(new Date(old.getTime() + lifecycle.OTA_OBSERVATION_SETTLE_MS + 1000))), () => offers.selectOfferForHub(db, { id: safeId })];
+    if (i % 2) jobs.reverse();
+    await Promise.all(jobs.map((job) => job()));
+    assert.ok((await rowOf('crossing')).authorizedAt.getTime() > old.getTime());
+    assert.equal(await unresolved('PI-SAFE', 'crossing'), true, 'an earlier reading never covers a newer lease');
+  }
+  await revoke('crossing'); await settle('crossing');
+  step('reading racing a new lease', 'the newer lease stays unresolved');
+
+  // An expansion override on one Hub touches neither Hub's interlock.
+  const PAIR = 'native-v2-999999999999999999999999'; // a new release: the gate of the one above is not under test
+  sequence += 1; await start(envelope(['PI-SAFE', 'PI-SAFE-2'], 'pair', sequence, PAIR));
+  await offers.selectOfferForHub(db, { id: safeId });
+  await offers.selectOfferForHub(db, { id: hubs['PI-SAFE-2'] });
+  await db.hubInstallation.update({ where: { id: safeId }, data: { updatePhase: 'maintenance', updateBusy: true }, select: { id: true } });
+  await tx((t) => waves.transitionHubUpdateWave(t, OPS, PAIR, 'pair', 'revoke'));
+  await tx((t) => waves.overrideHubUpdateExpansion(t, CXO, PAIR, 'pair', 'synthetic reason for the check'));
+  assert.deepEqual([await reasonFor('PI-SAFE'), await reasonFor('PI-SAFE-2')], ['hub_activation_unresolved', 'hub_activation_unresolved']);
+  await settle('pair', 'PI-SAFE-2');
+  assert.deepEqual([await reasonFor('PI-SAFE'), await reasonFor('PI-SAFE-2')], ['hub_activation_unresolved', null]);
+  step('expansion override', 'clears no Hub; each Hub unblocks only on its own evidence');
 
   await waves.listHubUpdateRollouts(db);
   console.log('HUB UPDATE RETIREMENT DB CHECK PASSED');

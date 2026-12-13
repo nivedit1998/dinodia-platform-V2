@@ -107,8 +107,9 @@ export async function createHubUpdateOffer(tx: Db, actor: { id: string; role: st
 }
 
 /** A fresh offer must never race a lease whose result is still unknown. */
-async function assertNoUnresolvedActivation(tx: Db, hubInstallationId: string) {
-  const rows = await tx.hubUpdateOffer.findMany({ where: { hubInstallationId, state: { in: ['EXPIRED', 'REVOKED'] }, outcome: null, mode: 'ACTIVATE' },
+async function assertNoUnresolvedActivation(tx: Db, hubInstallationId: string, resumingOfferId?: string) {
+  // Paused counts too: a paused offer can already have leased. Callers reconcile first, which records supersession.
+  const rows = await tx.hubUpdateOffer.findMany({ where: { hubInstallationId, state: { in: ['PAUSED', 'EXPIRED', 'REVOKED'] }, mode: 'ACTIVATE', ...(resumingOfferId ? { id: { not: resumingOfferId } } : {}) },
     include: { hubInstallation: { select: HUB_EVIDENCE_SELECT } } });
   if (rows.some((row) => activationUnresolved(row, row.hubInstallation))) throw new Stage1AuthError(409, 'hub_update_activation_unresolved');
 }
@@ -128,7 +129,7 @@ export async function transitionHubUpdateOffer(tx: Db, actor: { id: string; role
   if (next === 'OFFERED') {
     const live = await tx.hubUpdateOffer.findFirst({ where: { hubInstallationId: offer.hubInstallationId, state: 'OFFERED' }, select: { id: true } });
     if (live) throw new Stage1AuthError(409, 'hub_update_offer_already_active');
-    await assertNoUnresolvedActivation(tx, offer.hubInstallationId);
+    await assertNoUnresolvedActivation(tx, offer.hubInstallationId, offer.id);
   }
   let updated;
   try {
@@ -196,7 +197,7 @@ export type Progress = 'PAUSED' | 'REVOKED' | 'EXPIRED' | 'AWAITING_CONFIRMATION
 type HubStatus = { updatePhase: string; updateReleaseId: string | null; updateAttemptId: string | null; activeReleaseVersion: string | null; updateResultCode: string | null;
   updateStatusAt: Date | null; updateBusy: boolean; lastSuccessfulSyncAt: Date | null };
 type ProgressOffer = { state: string; releaseId: string; releaseVersion: string; attemptId: string; expiresAt: Date; lastOfferedAt: Date | null;
-  mode?: string; authorizedAt?: Date | null; outcome?: string | null; expansionOverrideAt?: Date | null };
+  mode?: string; authorizedAt?: Date | null; outcome?: string | null; expansionOverrideAt?: Date | null; restProof?: string | null; restProvenAt?: Date | null };
 
 /**
  * Honest per-Hub progress. A stale report is never read as proof of anything, and "locally

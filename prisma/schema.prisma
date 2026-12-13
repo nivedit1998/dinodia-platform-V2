@@ -2693,6 +2693,9 @@ model HubUpdateOffer {
   outcome                       String?   @db.VarChar(16)
   outcomeAt                     DateTime?
   outcomeEvidence               Json?
+  // How the lease above was shown to be over: TERMINAL, OBSERVED or SUPERSEDED (see hubUpdateLifecycle).
+  restProof                     String?   @db.VarChar(16)
+  restProvenAt                  DateTime?
   expansionOverrideAt           DateTime?
   expansionOverrideByEmployeeId String?   @db.Uuid
   expansionOverrideReason       String?   @db.VarChar(500)

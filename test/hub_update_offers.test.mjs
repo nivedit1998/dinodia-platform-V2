@@ -59,7 +59,9 @@ function fakeDb(seed = []) {
       findMany: async ({ where = {} }) => {
         const match = (r, w) => Object.entries(w).every(([k, v]) => {
           if (k === 'OR') return v.some((branch) => match(r, branch));
-          if (v && typeof v === 'object' && 'in' in v) return (k === 'hubInstallationId' ? v.in : v.in).includes(r[k]);
+          if (v && typeof v === 'object' && 'in' in v) return v.in.includes(r[k]);
+          if (v && typeof v === 'object' && 'not' in v) return (r[k] ?? null) !== v.not;
+          if (v && typeof v === 'object' && 'lt' in v) return r[k] < v.lt;
           if (v && typeof v === 'object' && 'gt' in v) return r[k] > v.gt;
           return (r[k] ?? null) === v;
         });
@@ -219,7 +221,9 @@ test('progress separates offered, downloaded, deferred, installing, locally heal
     [offer({ state: 'REVOKED', lastOfferedAt: null }), hub(), 'REVOKED'],
     // Delivered to the Hub and not yet accounted for: it may still be installing.
     [offer({ state: 'REVOKED' }), hub(), 'AWAITING_CONFIRMATION'],
-    [offer({ state: 'REVOKED' }), hub({ lastSuccessfulSyncAt: at(25) }), 'REVOKED'],
+    // A later sync alone is not proof; an updater reading recorded on the row is.
+    [offer({ state: 'REVOKED' }), hub({ lastSuccessfulSyncAt: at(25) }), 'AWAITING_CONFIRMATION'],
+    [offer({ state: 'REVOKED', authorizedAt: NOW, restProof: 'OBSERVED', restProvenAt: at(5) }), hub(), 'REVOKED'],
     [offer({ state: 'COMPLETED' }), hub(), 'CLOUD_CONFIRMED'],
     [offer({ state: 'EXPIRED', expiresAt: at(-5), outcome: 'ROLLED_BACK' }), hub(), 'ROLLED_BACK'],
     [offer({ expiresAt: at(-5), lastOfferedAt: null }), hub(), 'EXPIRED'],
@@ -273,4 +277,11 @@ test('the Hub update.status contract is untouched and the migration is purely ad
   assert.match(sql, /CREATE TABLE public\."HubUpdateOffer"/);
   assert.doesNotMatch(sql, /\bDROP\b|ALTER TABLE public\."(?!HubUpdateOffer)|^UPDATE |^DELETE |TRUNCATE/im);
   assert.match(sql, /WHERE "state" = 'OFFERED'/, 'one live offer per Hub is enforced by the database, not only by code');
+});
+
+test('the poll records an updater reading before it can lease, and only while offers are on', () => {
+  const route = read('src/app/api/hub-agent/token-state/route.ts');
+  assert.match(route, /otaOffersEnabled\(\) \? parseObservation\(hub\.body\.updateObservation, hub\.installation\.id, now\) : null/);
+  assert.ok(route.indexOf('await recordRestObservation(') < route.indexOf('await selectOfferForHub('), 'a lease issued in the same poll must supersede the reading');
+  assert.match(route, /otaOffersEnabled\(\) \? issueObservationStamp\(hub\.installation\.id, now\) : null/);
 });

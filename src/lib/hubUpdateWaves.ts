@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { Stage1AuthError } from '@/lib/stage1Auth';
-import { activationUnresolved, admittedAt, HUB_EVIDENCE_SELECT, OTA_ADMISSION_SETTLE_MS, reconcileHubUpdateOffers, retirementOf } from '@/lib/hubUpdateLifecycle';
+import { activationUnresolved, admittedAt, HUB_EVIDENCE_SELECT, reconcileHubUpdateOffers, retirementOf, withSupersession } from '@/lib/hubUpdateLifecycle';
 import { approvalSummary, classifyProgress, otaOffersEnabled, validateOfferEnvelope, type OfferPayload, type Progress } from '@/lib/hubUpdateOffers';
 
 // Rollout waves for signed Hub releases, controlled from the Company Portal Hubs page.
@@ -51,8 +51,9 @@ async function resolveTargets(db: Db, payload: OfferPayload, now: Date) {
   const bySerial = new Map(hubs.map((hub) => [hub.serialNumberSnapshot, hub as HubRow]));
   const ids = hubs.map((hub) => hub.id);
   // Read-only: an offer that reconciliation would retire is not counted as live, and nothing is written here.
-  const open = ids.length ? await db.hubUpdateOffer.findMany({ where: { hubInstallationId: { in: ids }, state: { in: ['OFFERED', 'PAUSED', 'EXPIRED', 'REVOKED'] } },
-    include: { hubInstallation: { select: HUB_EVIDENCE_SELECT } } }) : [];
+  const all = ids.length ? await db.hubUpdateOffer.findMany({ where: { hubInstallationId: { in: ids } }, include: { hubInstallation: { select: HUB_EVIDENCE_SELECT } } }) : [];
+  const open = withSupersession(all, all.filter((row) => row.state === 'COMPLETED' || retirementOf(row, row.hubInstallation, now).outcome === 'CONFIRMED'))
+    .filter((row) => row.state !== 'COMPLETED');
   const newest = ids.length ? await db.hubUpdateOffer.groupBy({ by: ['hubInstallationId'], where: { hubInstallationId: { in: ids } }, _max: { sequence: true } }) : [];
   const liveHubIds = new Set<string>();
   const unresolvedHubIds = new Set<string>();
@@ -153,14 +154,14 @@ export async function transitionHubUpdateWave(tx: Db, actor: { id: string; role:
   // Resuming re-opens a path to production Homes: CXO only (also enforced by the route).
   if (action === 'resume' && actor.role !== 'CXO') throw new Stage1AuthError(403, 'employee_role_denied');
   await reconcileHubUpdateOffers(tx, { releaseId }, now);
-  const rows = await tx.hubUpdateOffer.findMany({ where: { releaseId, attemptId: waveId }, include: { hubInstallation: { select: { homeId: true } } } });
+  const rows = await tx.hubUpdateOffer.findMany({ where: { releaseId, attemptId: waveId }, include: { hubInstallation: { select: { homeId: true, ...HUB_EVIDENCE_SELECT } } } });
   if (!rows.length) throw new Stage1AuthError(404, 'hub_update_wave_unavailable');
   const next = action === 'pause' ? 'PAUSED' : action === 'resume' ? 'OFFERED' : 'REVOKED';
   let changed = 0;
   let admitted = 0; // Hubs that may still be installing on a lease issued before this action: it cannot be recalled.
   for (const row of rows) {
     const leasedAt = admittedAt(row);
-    if (action !== 'resume' && leasedAt && !row.outcome && row.state !== 'COMPLETED' && now.getTime() - leasedAt.getTime() < OTA_ADMISSION_SETTLE_MS) admitted += 1;
+    if (action !== 'resume' && leasedAt && activationUnresolved(row, row.hubInstallation)) admitted += 1;
     if (row.state === next || (row.state !== 'OFFERED' && row.state !== 'PAUSED')) continue;
     if (action === 'pause' && row.state !== 'OFFERED') continue;
     if (action === 'resume' && (row.state !== 'PAUSED' || row.expiresAt.getTime() <= now.getTime())) continue;
@@ -168,7 +169,7 @@ export async function transitionHubUpdateWave(tx: Db, actor: { id: string; role:
       throw new Stage1AuthError(409, 'hub_update_offer_already_active');
     }
     if (action === 'resume') {
-      const others = await tx.hubUpdateOffer.findMany({ where: { hubInstallationId: row.hubInstallationId, state: { in: ['EXPIRED', 'REVOKED'] }, outcome: null, mode: 'ACTIVATE' }, include: { hubInstallation: { select: HUB_EVIDENCE_SELECT } } });
+      const others = await tx.hubUpdateOffer.findMany({ where: { hubInstallationId: row.hubInstallationId, id: { not: row.id }, state: { in: ['PAUSED', 'EXPIRED', 'REVOKED'] }, mode: 'ACTIVATE' }, include: { hubInstallation: { select: HUB_EVIDENCE_SELECT } } });
       if (others.some((other) => activationUnresolved(other, other.hubInstallation))) throw new Stage1AuthError(409, 'hub_update_activation_unresolved');
     }
     const result = await tx.hubUpdateOffer.updateMany({ where: { id: row.id, state: row.state }, data: { state: next, stateChangedAt: now, stateChangedByEmployeeId: actor.id } });

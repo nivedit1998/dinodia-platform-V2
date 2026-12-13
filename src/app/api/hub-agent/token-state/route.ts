@@ -6,6 +6,8 @@ import { authenticateHub } from '@/lib/stage1HubAuth';
 import { resolveNativeInstallationSyncMode } from '@/lib/nativeInstallationSyncMode';
 import { recordUniversalAnalyticsCompatibility, universalAnalyticsEnabled } from '@/lib/universalAnalyticsCompatibility';
 import { otaOffersEnabled, selectOfferForHub } from '@/lib/hubUpdateOffers';
+import { recordRestObservation } from '@/lib/hubUpdateLifecycle';
+import { issueObservationStamp, parseObservation } from '@/lib/hubUpdateObservation';
 
 export const dynamic = 'force-dynamic';
 
@@ -90,7 +92,11 @@ export async function POST(request: Request) {
       return { payload, signature: signEnvelope(payload) };
     });
     // OTA: a bounded signed offer for this Hub only; absent (and zero queries) unless the flag is on.
+    // The Hub's updater reading is recorded first: a lease issued below then supersedes it.
+    const reading = otaOffersEnabled() ? parseObservation(hub.body.updateObservation, hub.installation.id, now) : null;
+    if (reading) await recordRestObservation(prisma, hub.installation.id, reading).catch(() => undefined);
+    const updateObservationStamp = otaOffersEnabled() ? issueObservationStamp(hub.installation.id, now) : null;
     const updateOffer = otaOffersEnabled() ? await selectOfferForHub(prisma, { id: hub.installation.id }, now).catch(() => null) : null;
-    return NextResponse.json({ ok: true, ...(updateOffer ? { updateOffer } : {}), hubInstallId: hub.installation.id, homeId: hub.installation.homeId, latestVersion: latest._max.version ?? 0, operatorCredentialDelivery: delivery, operatorCredentialStates, offlineAuthorisations, areaBindings, policyRevision: hub.installation.accessPolicyRevision, installationSyncMode, ...(homeCleanup ? { homeCleanup } : {}), syncStreamId: syncInstallation?.syncStreamId ?? null, syncAcceptedSequence: Number(syncInstallation?.syncAcceptedSequence ?? 0), cloudConfigurationRevision: Number(syncInstallation?.cloudConfigurationRevision ?? 0), acknowledgedCloudRevision: Number(syncInstallation?.acknowledgedCloudRevision ?? 0) }, { headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' } });
+    return NextResponse.json({ ok: true, ...(updateOffer ? { updateOffer } : {}), ...(updateObservationStamp ? { updateObservationStamp } : {}), hubInstallId: hub.installation.id, homeId: hub.installation.homeId, latestVersion: latest._max.version ?? 0, operatorCredentialDelivery: delivery, operatorCredentialStates, offlineAuthorisations, areaBindings, policyRevision: hub.installation.accessPolicyRevision, installationSyncMode, ...(homeCleanup ? { homeCleanup } : {}), syncStreamId: syncInstallation?.syncStreamId ?? null, syncAcceptedSequence: Number(syncInstallation?.syncAcceptedSequence ?? 0), cloudConfigurationRevision: Number(syncInstallation?.cloudConfigurationRevision ?? 0), acknowledgedCloudRevision: Number(syncInstallation?.acknowledgedCloudRevision ?? 0) }, { headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' } });
   } catch (error) { return authErrorResponse(error); }
 }

@@ -14,6 +14,7 @@ const load = (file, deps) => {
 };
 const lifecycle = load('src/lib/hubUpdateLifecycle.ts', {});
 const offers = load('src/lib/hubUpdateOffers.ts', { '@/lib/stage1Auth': { Stage1AuthError: AuthError }, '@/lib/hubUpdateLifecycle': lifecycle });
+const observation = load('src/lib/hubUpdateObservation.ts', {});
 const waves = load('src/lib/hubUpdateWaves.ts', { '@/lib/stage1Auth': { Stage1AuthError: AuthError }, '@/lib/hubUpdateOffers': offers, '@/lib/hubUpdateLifecycle': lifecycle });
 
 const NOW = new Date('2026-12-05T12:00:00Z');
@@ -50,6 +51,7 @@ function fakeDb(hubs, seed = []) {
     if (v && typeof v === 'object' && 'in' in v) return v.in.includes(r[k]);
     if (v && typeof v === 'object' && 'not' in v) return r[k] !== v.not;
     if (v && typeof v === 'object' && 'gt' in v) return r[k] > v.gt;
+    if (v && typeof v === 'object' && 'lt' in v) return r[k] < v.lt;
     return (r[k] ?? null) === v;
   });
   const withHub = (r) => ({ ...r, hubInstallation: byId(r.hubInstallationId) });
@@ -242,12 +244,90 @@ test('an attempt already admitted blocks a new offer until its result is known, 
   const newer = nextEnvelope({ releaseId: 'native-v2-cccccccccccccccccccccccc' });
   assert.equal((await waves.previewHubUpdateWave(db, newer, LATER)).targets[0].reason, 'hub_activation_unresolved');
   await assert.rejects(() => start(db, newer, LATER), { code: 'hub_update_wave_target_hub_activation_unresolved' });
-  // A sync inside the settle bound proves nothing; one after it, with the updater at rest, does.
-  Object.assign(h1, { updatePhase: 'idle', lastSuccessfulSyncAt: at('2026-12-05T12:05:00Z') });
+  // An old idle report and a later sync that carries no updater status prove nothing (§15.ag finding 1).
+  Object.assign(h1, { updatePhase: 'idle', updateStatusAt: at('2026-12-04T00:00:00Z'), lastSuccessfulSyncAt: at('2026-12-05T12:20:00Z') });
+  await lifecycle.reconcileHubUpdateOffers(db, {}, LATER);
   assert.equal((await waves.previewHubUpdateWave(db, newer, LATER)).canStart, false);
-  h1.lastSuccessfulSyncAt = at('2026-12-05T12:20:00Z');
+  // Nor does a reading that may predate the last lease, or one that shows work or manual recovery.
+  const observe = (extra) => lifecycle.recordRestObservation(db, 'hub-1', reading(extra));
+  const fresh = at('2026-12-05T12:03:00Z');
+  for (const [label, extra] of [
+    ['asked at the settle bound', { askedAt: new Date(NOW.getTime() + lifecycle.OTA_OBSERVATION_SETTLE_MS) }],
+    ['busy', { askedAt: fresh, busy: true }], ['manual recovery', { askedAt: fresh, manualRecovery: true }],
+    ['maintenance', { askedAt: fresh, phase: 'maintenance', phaseDetail: 'maintenance' }], ['rolling back', { askedAt: fresh, phase: 'rolled_back', phaseDetail: 'rolling_back' }],
+    ['staged but not deferred', { askedAt: fresh, phase: 'staged', phaseDetail: 'staged' }], ['unavailable', { askedAt: fresh, phase: 'unavailable', phaseDetail: 'unavailable' }],
+    ['recovery failed', { askedAt: fresh, phase: 'failed', phaseDetail: 'failed', resultCode: 'RECOVERY_FAILED' }],
+  ]) assert.equal((await observe(extra)).proven, 0, label);
+  assert.equal((await waves.previewHubUpdateWave(db, newer, LATER)).canStart, false);
+  assert.equal((await observe({ askedAt: fresh })).proven, 1);
+  assert.equal(db.rows[0].restProof, 'OBSERVED');
   assert.equal((await waves.previewHubUpdateWave(db, newer, LATER)).canStart, true);
+  // A lease recorded after the reading voids it.
+  db.rows[0].authorizedAt = at('2026-12-05T12:02:30Z');
+  assert.equal((await waves.previewHubUpdateWave(db, newer, LATER)).canStart, false);
 }));
+
+const reading = (extra = {}) => ({ askedAt: at('2026-12-05T12:30:00Z'), busy: false, manualRecovery: false, deferred: false, phase: 'idle', phaseDetail: 'idle', resultCode: null, ...extra });
+
+test('only a report about this attempt that the updater cannot re-admit ends it', () => withEnv(ON, async () => {
+  for (const [label, phase, extra, resolved] of [
+    ['wrong attempt', 'rolled_back', { updateAttemptId: 'wave-0' }, false],
+    ['wrong release', 'rolled_back', { updateReleaseId: 'native-v2-bbbbbbbbbbbbbbbbbbbbbbbb' }, false],
+    ['resumable transfer', 'failed', { updateResultCode: 'DOWNLOAD_INCOMPLETE' }, false],
+    ['interrupted before the switch', 'failed', { updateResultCode: 'INTERRUPTED_ATTEMPT_RESTORED' }, false],
+    ['recovery failed', 'failed', { updateResultCode: 'RECOVERY_FAILED' }, false],
+    ['manual recovery', 'failed', { updateResultCode: 'ROLLBACK_BLOCKED_STORE_INCOMPATIBLE' }, false],
+    ['failed and consumed', 'failed', { updateResultCode: 'SERVICE_STOP_FAILED' }, true],
+    ['rolled back', 'rolled_back', {}, true],
+  ]) {
+    const h1 = hub(1); const db = await started([h1]);
+    deliver(db.rows[0]); report(h1, phase, extra);
+    await waves.transitionHubUpdateWave(db, OPS, envelope().payload.releaseId, 'wave-1', 'revoke', at('2026-12-05T12:10:00Z'));
+    // The next attempt's report replaces this one: what was proven must be on the row, not only in the report.
+    Object.assign(h1, { updatePhase: 'idle', updateAttemptId: null, updateReleaseId: null, updateResultCode: null });
+    const preview = await waves.previewHubUpdateWave(db, nextEnvelope(), LATER);
+    assert.equal(preview.targets[0].reason !== 'hub_activation_unresolved', resolved, label);
+  }
+}));
+
+test('the expansion override widens the release but never clears the same Hub, and a paused lease counts', () => withEnv(ON, async () => {
+  const h1 = hub(1); const h2 = hub(2); const db = await started([h1, h2]);
+  deliver(db.rows[0]); Object.assign(h1, { updatePhase: 'maintenance', updateBusy: true });
+  const release = envelope().payload.releaseId; const when = at('2026-12-05T13:00:00Z');
+  await waves.transitionHubUpdateWave(db, OPS, release, 'wave-1', 'revoke', when);
+  assert.equal((await waves.overrideHubUpdateExpansion(db, CXO, release, 'wave-1', 'Pilot Hub has a known local fault', when)).overridden, 1);
+  const preview = await waves.previewHubUpdateWave(db, envelope({ attemptId: 'wave-2', sequence: 6, targetHubSerials: ['PI-1', 'PI-2'] }), when);
+  assert.deepEqual(preview.targets.map((target) => target.reason), ['hub_activation_unresolved', null]);
+  assert.equal((await waves.previewHubUpdateWave(db, envelope({ attemptId: 'wave-3', sequence: 6, targetHubSerials: ['PI-2'] }), when)).canStart, true);
+  // A paused offer that had already leased blocks a different offer for that Hub too.
+  const h3 = hub(3); const paused = await started([h3], envelope({ targetHubSerials: ['PI-3'] }));
+  deliver(paused.rows[0]);
+  await waves.transitionHubUpdateWave(paused, OPS, release, 'wave-1', 'pause', at('2026-12-05T12:01:00Z'));
+  assert.equal((await waves.previewHubUpdateWave(paused, nextEnvelope({ attemptId: 'other', sequence: 9, releaseId: 'native-v2-cccccccccccccccccccccccc', targetHubSerials: ['PI-3'] }), LATER)).targets[0].reason, 'hub_activation_unresolved');
+}));
+
+test('a confirmed higher sequence supersedes an older lease that never reported', () => withEnv(ON, async () => {
+  const h1 = hub(1); const db = await started([h1]);
+  deliver(db.rows[0]);
+  db.rows[0].state = 'REVOKED';
+  db.rows.push({ ...db.rows[0], id: 'offer-newer', attemptId: 'wave-9', sequence: 9, state: 'COMPLETED', outcome: 'CONFIRMED', releaseId: 'native-v2-cccccccccccccccccccccccc', authorizedAt: NOW });
+  const next = nextEnvelope({ attemptId: 'wave-10', sequence: 10, releaseId: 'native-v2-dddddddddddddddddddddddd' });
+  assert.equal((await waves.previewHubUpdateWave(db, next, LATER)).canStart, true);
+  await lifecycle.reconcileHubUpdateOffers(db, {}, LATER);
+  assert.equal(db.rows[0].restProof, 'SUPERSEDED');
+}));
+
+test('the observation stamp is this Platform\'s own time, bound to one Hub', () => {
+  const env = { DINODIA_APP_SESSION_PRIVATE_KEY: 'synthetic-test-secret' };
+  const stamp = observation.issueObservationStamp('hub-1', NOW, env);
+  const body = { stamp, busy: false, manualRecovery: false, deferred: false, phase: 'idle', phaseDetail: 'idle', resultCode: null };
+  assert.equal(observation.parseObservation(body, 'hub-1', NOW, env).askedAt.getTime(), NOW.getTime());
+  assert.equal(observation.parseObservation(body, 'hub-2', NOW, env), null);
+  assert.equal(observation.parseObservation({ ...body, stamp: `${NOW.getTime() + 1}.${stamp.split('.')[1]}` }, 'hub-1', NOW, env), null);
+  assert.equal(observation.parseObservation({ ...body, busy: undefined }, 'hub-1', NOW, env), null);
+  assert.equal(observation.parseObservation(undefined, 'hub-1', NOW, env), null, 'an older Hub sends none');
+  assert.equal(observation.issueObservationStamp('hub-1', NOW, {}), null);
+});
 
 test('a late authenticated report records the outcome of an expired or stopped offer', () => withEnv(ON, async () => {
   for (const [end, phase, outcome, state] of [['expire', 'active', 'CONFIRMED', 'COMPLETED'], ['revoke', 'active', 'CONFIRMED', 'REVOKED'], ['expire', 'rolled_back', 'ROLLED_BACK', 'EXPIRED']]) {
@@ -273,8 +353,8 @@ test('stopping or expiring a failed or silent wave does not let the release reac
     await assert.rejects(() => start(db, second, at('2026-12-05T13:00:00Z')), { code: preview.blocker });
     const wave = await onlyWave(db, at('2026-12-05T13:00:00Z'));
     assert.deepEqual([wave.canOverride, wave.expansionBlock], [true, failed ? 'failed' : 'not_confirmed']);
-    // Retrying the same Hub is not expansion.
-    h1.lastSuccessfulSyncAt = at('2026-12-05T12:55:00Z');
+    // Retrying the same Hub is not expansion, once it is known to be at rest.
+    await lifecycle.recordRestObservation(db, 'hub-1', reading({ askedAt: at('2026-12-05T12:55:00Z') }));
     assert.equal((await waves.previewHubUpdateWave(db, envelope({ attemptId: 'retry-1', sequence: 7 }), at('2026-12-05T13:00:00Z'))).canStart, true);
   }
 }));
