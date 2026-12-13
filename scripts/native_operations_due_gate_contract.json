@@ -27,6 +27,6 @@
     "src/lib/serializableTransaction.ts": "68617b2e4be2e144a93847a0739980ce045e18809dd4f5f610f4979d367e3b19",
     "src/lib/customerPolicyConfig.ts": "9335a72002b1cd816b2fedcaaea72434b3a554033840de690bc02bac9a372678",
     "src/app/api/hub-agent/v2/commissioning-sessions/route.ts": "949b63f3dbb640915e3c46aedd18a4c7bba75ca8fb2d32f63a71a5968b47d201",
-    "prisma/schema.prisma": "305db29d83a5cee1371b30ea030b157355141f80e3fd6f36823457780bbb3663"
+    "prisma/schema.prisma": "a9cbb919ef3aa291d8bea4c9ed844a1a9a4e369d0e84a0b355f58f2359873da7"
   }
 }
