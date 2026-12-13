@@ -12,6 +12,8 @@ export const STAGE1_MODEL_COUNT = 40;
 export const REQUIRED_MIGRATION = '20261003000000_native_v2_stage3_domain_schema';
 export const REQUIRED_MODEL_COUNT = 65;
 export const COMPATIBLE_ADDITIVE_MIGRATIONS: Readonly<Record<string, string>> = Object.freeze({
+  // Applied by the newer build (columns only). Registered here so this bridge/rollback build stays ready.
+  '20261213010000_hub_update_offer_retirement': '775790ad06051e14af95d30c5c32bc524c0c34a95cf323683d8d391256db0cb0',
   '20261122010000_hub_update_offers': '8c6383844e0b2dbae30e70dca60065ea6ab618424a4e1fbb694461a825df2f3e',
   '20261103010000_native_operations_due_gate': 'b76579761e52e9e2076b6f6801e67c2c7c8a8c5f8822ba694ad1c4115e36af81',
   '20261031010000_two_step_verification': '879e187e834a94deeddf37d7d835fedfc5951dd024b72ca724a0e34b775dbb2a',
