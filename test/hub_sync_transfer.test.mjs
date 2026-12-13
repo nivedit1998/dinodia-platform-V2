@@ -17,7 +17,12 @@ function routeFixture({ legacyReceipt = false, revoked = false } = {}) {
     '@/lib/stage1Auth':{Stage1AuthError:AuthError,authErrorResponse:e=>Response.json({code:e.code,message:e.message},{status:e.status||500})},
     '@/lib/stage1HubAuth':{authenticateHub:async(_r,raw)=>({installation:{id:'hub'},identity:{id:'identity',serialNumber:'serial',identityGeneration:1},body:JSON.parse(raw)})},
     '@/lib/hubCloudConfiguration':{buildHubCloudConfiguration:async()=>configuration,finalizeHubCloudConfiguration:(c,r)=>({...c,revision:r})},
-    '@/lib/hubSyncIngestion':{applyHubSyncEvent:async()=>{applied++;}},
+    // The client is generated to src/generated/prisma; the route only needs its enums and error classes.
+    '@prisma/client':require('../src/generated/prisma'),
+    '@/lib/hubSyncIngestion':{applyHubSyncEvent:async()=>{applied++;},assertUsageClosureRecoveryCurrent:async()=>{}},
+    '@/lib/hubUpdateOffers':{otaOffersEnabled:()=>false},
+    '@/lib/hubUpdateLifecycle':{reconcileHubUpdateOffers:async()=>({examined:0,changed:0})},
+    '@/lib/hubUsageClosureRecovery':{canonicalDigest:()=>'digest',eventDigests:()=>[],recoveryNormalizedFingerprint:()=>'',signedEnvelopeFingerprint:()=>''},
     '@/lib/deletionReferences':{suppressedSyncEvents:async()=>new Set()},
     '@/lib/hubTenantPolicyAcknowledgement':{acknowledgeAppliedTenantPolicy:async()=>{}},
     '@/lib/hubSyncEnvelope':{validateHubSyncEnvelope:()=>true,hubSyncBodyHash:()=> 'body',HUB_SYNC_MAX_BODY_BYTES:1048576,HUB_SYNC_PROCESSING_MAX_EVENTS:200},
