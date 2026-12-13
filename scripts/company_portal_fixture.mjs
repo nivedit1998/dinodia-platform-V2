@@ -47,7 +47,10 @@ function serverEnv(s) {
   for (const name of ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL']) if (process.env[name]) safe[name] = process.env[name];
   const policy = 'Disposable test-only customer policy for the Company Portal fixture. Not Production legal copy.';
   return {
-    ...safe, CI: '1', NODE_ENV: 'production', V2_ENVIRONMENT: 'test', NEXT_TELEMETRY_DISABLED: '1', PRISMA_TELEMETRY_DISABLED: '1', CHECKPOINT_DISABLE: '1',
+    ...safe,
+    // Signed-update controls stay off unless a disposable release PUBLIC key is supplied for UI checks.
+    ...(process.env.PORTAL_FIXTURE_OTA_PUBLIC_KEY ? { DINODIA_NATIVE_OTA_OFFERS_ENABLED: 'true', DINODIA_OTA_RELEASE_PUBLIC_KEY: process.env.PORTAL_FIXTURE_OTA_PUBLIC_KEY, DINODIA_OTA_ARTIFACT_HOSTS: 'releases.fixture.invalid' } : {}),
+    CI: '1', NODE_ENV: 'production', V2_ENVIRONMENT: 'test', NEXT_TELEMETRY_DISABLED: '1', PRISMA_TELEMETRY_DISABLED: '1', CHECKPOINT_DISABLE: '1',
     NODE_OPTIONS: `--import=${JSON.stringify(path.join(root, 'scripts/stage1_loopback_guard.mjs'))}`,
     STAGE1_OUTBOUND_TARGET_LOG: path.join(stateDir, 'outbound.log'),
     // Explicit empties: Next would otherwise read a developer .env.local.

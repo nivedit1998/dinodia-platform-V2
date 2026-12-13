@@ -7,10 +7,10 @@ import type { ConfirmRequest } from "../../_staff/ui";
 import type { Tone } from "../../_staff/portalCore";
 import { formatDateTime, formatRelative } from "../../_staff/portalCore";
 
-type Progress = "PAUSED" | "REVOKED" | "EXPIRED" | "OFFERED" | "DOWNLOADED" | "DEFERRED" | "INSTALLING" | "LOCALLY_HEALTHY" | "CLOUD_CONFIRMED" | "ROLLED_BACK" | "MANUAL_RECOVERY" | "FAILED" | "STALE_UNKNOWN";
+type Progress = "PAUSED" | "REVOKED" | "EXPIRED" | "OFFERED" | "DOWNLOADED" | "DEFERRED" | "INSTALLING" | "LOCALLY_HEALTHY" | "CLOUD_CONFIRMED" | "ROLLED_BACK" | "MANUAL_RECOVERY" | "FAILED" | "STALE_UNKNOWN" | "AWAITING_CONFIRMATION";
 type Approval = { targetHubSerials: string[]; releaseId: string; releaseVersion: string; sequence: number; mode: string; installWindow: string; notBefore: string | null; offerValidUntil: string; manifestDigest: string };
 type WaveHub = { offerId: string; hubInstallationId: string; hubSerial: string; offerState: string; progress: Progress; resultCode: string | null; updateStatusAt: string | null; lastSeenAt: string | null };
-type Wave = { waveId: string; sequence: number; createdAt: string; expiresAt: string; state: "LIVE" | "PAUSED" | "STOPPED" | "ENDED"; approval: Approval; counts: Partial<Record<Progress, number>>; stopRecommended: boolean; canStop: boolean; hubs: WaveHub[] };
+type Wave = { waveId: string; sequence: number; createdAt: string; expiresAt: string; state: "LIVE" | "PAUSED" | "STOPPED" | "COMPLETED" | "EXPIRED" | "AWAITING_CONFIRMATION" | "ENDED"; expansionBlock: "failed" | "not_confirmed" | null; canOverride: boolean; overriddenReason: string | null; approval: Approval; counts: Partial<Record<Progress, number>>; stopRecommended: boolean; canStop: boolean; hubs: WaveHub[] };
 type Rollout = { releaseId: string; releaseVersion: string; waves: Wave[] };
 type ListBody = { offersEnabled?: boolean; maxWaveHubs?: number; generatedAt?: string; rollouts?: Rollout[] };
 type Target = { hubSerial: string; hubInstallationId: string | null; eligible: boolean; reason: string | null };
@@ -19,19 +19,20 @@ type Preview = { summary: Approval; waveId: string; targets: Target[]; canStart:
 const PROGRESS_LABEL: Record<Progress, string> = {
   OFFERED: "Waiting for the Hub", DOWNLOADED: "Downloaded, waiting for window", DEFERRED: "Waiting for install window", INSTALLING: "Installing",
   LOCALLY_HEALTHY: "Installed, confirming", CLOUD_CONFIRMED: "Installed and confirmed", ROLLED_BACK: "Rolled back", MANUAL_RECOVERY: "Needs manual recovery",
-  FAILED: "Failed", STALE_UNKNOWN: "No recent report", PAUSED: "Paused", REVOKED: "Stopped", EXPIRED: "Offer expired",
+  FAILED: "Failed", STALE_UNKNOWN: "No recent report", AWAITING_CONFIRMATION: "Awaiting final confirmation", PAUSED: "Paused", REVOKED: "Stopped", EXPIRED: "Offer expired",
 };
 function progressTone(progress: Progress): Tone {
   if (progress === "CLOUD_CONFIRMED") return "success";
   if (["ROLLED_BACK", "MANUAL_RECOVERY", "FAILED"].includes(progress)) return "danger";
-  if (["STALE_UNKNOWN", "PAUSED", "EXPIRED", "REVOKED"].includes(progress)) return "warning";
+  if (["STALE_UNKNOWN", "AWAITING_CONFIRMATION", "PAUSED", "EXPIRED", "REVOKED"].includes(progress)) return "warning";
   return "info";
 }
 const REASON_LABEL: Record<string, string> = {
   hub_not_enrolled: "No enrolled Hub has this serial", hub_not_current: "Hub is not the current active Hub of a Home", hub_trust_not_ready: "Hub has not reported signed-update trust as ready",
   hub_already_on_release: "Hub already runs this release", hub_has_live_offer: "Hub already has a live update offer", hub_sequence_not_newer: "Release sequence is not newer than this Hub's last offer",
-  hub_update_wave_blocked_by_failure: "An earlier wave of this release has a failed, rolled back or silent Hub. Stop and investigate first.",
-  hub_update_wave_previous_not_confirmed: "Every Hub in the earlier waves of this release must be installed and confirmed first.",
+  hub_activation_unresolved: "An earlier update may still be running on this Hub. It stays blocked until the Hub reports the result",
+  hub_update_wave_blocked_by_failure: "This release failed, rolled back or went silent on an earlier Hub. Stopping or expiry does not clear this. Retry that Hub, or the CXO can record an expansion override on the earlier wave below.",
+  hub_update_wave_previous_not_confirmed: "An earlier Hub has not confirmed this release. Wait for it, retry that Hub, or the CXO can record an expansion override on the earlier wave below.",
 };
 // The API answers with a stable error code; staff see what it means and what to do next.
 const ERROR_LABEL: Record<string, string> = {
@@ -50,6 +51,10 @@ const ERROR_LABEL: Record<string, string> = {
   hub_update_offer_transition_invalid: "This wave has already changed. Refresh to see its current state.",
   hub_update_offer_transition_conflict: "Someone else changed this wave at the same moment. Refresh to see its current state.",
   hub_update_offer_already_active: "A Hub in this wave already has another live update offer.",
+  hub_update_activation_unresolved: "An earlier update may still be running on this Hub. Wait until the Hub reports the result.",
+  hub_update_override_wave_still_open: "Stop this wave before recording an expansion override.",
+  hub_update_override_reason_required: "Give a reason of at least 10 characters.",
+  hub_update_override_not_needed: "Nothing in this wave is blocking the release any more. Refresh the updates.",
   hub_update_origin_required: "This action must be made from the Company Portal page.",
   hub_update_body_invalid: "The request was incomplete. Refresh the page and try again.",
 };
@@ -74,7 +79,14 @@ function validFor(expiresAt: string, now: number): string {
   const minutes = Math.floor((ms % 3_600_000) / 60_000);
   return hours > 0 ? `${hours} h ${minutes} min left` : `${Math.max(1, minutes)} min left`;
 }
-const WAVE_STATE: Record<Wave["state"], { label: string; tone: Tone }> = { LIVE: { label: "Live", tone: "info" }, PAUSED: { label: "Paused", tone: "warning" }, STOPPED: { label: "Stopped", tone: "warning" }, ENDED: { label: "Ended", tone: "neutral" } };
+const WAVE_STATE: Record<Wave["state"], { label: string; tone: Tone }> = { LIVE: { label: "Live", tone: "info" }, PAUSED: { label: "Paused", tone: "warning" }, STOPPED: { label: "Stopped", tone: "warning" },
+  COMPLETED: { label: "Completed", tone: "success" }, EXPIRED: { label: "Expired", tone: "warning" }, AWAITING_CONFIRMATION: { label: "Awaiting final confirmation", tone: "warning" }, ENDED: { label: "Ended", tone: "neutral" } };
+const STATE_NOTE: Partial<Record<Wave["state"], string>> = {
+  COMPLETED: "Every Hub installed this release and confirmed it. Nothing more is offered.",
+  EXPIRED: "The signed offer ran out, so nothing more is offered. Sign a new wave to try again.",
+  STOPPED: "Stopped by Dinodia. Nothing more is offered. Sign a new wave to try again.",
+  AWAITING_CONFIRMATION: "A Hub was already approved to install and has not reported the result. No new update can start for it until it does.",
+};
 
 type PendingAction = { releaseId: string; waveId: string; action: "pause" | "resume" | "revoke" };
 
@@ -101,6 +113,9 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [acting, setActing] = useState(false);
   const [result, setResult] = useState<{ tone: Tone; text: string } | null>(null);
+  const [override, setOverride] = useState<{ releaseId: string; waveId: string } | null>(null);
+  const [reason, setReason] = useState("");
+  const [overriding, setOverriding] = useState(false);
 
   const load = useCallback(async (signal: AbortSignal) => {
     setLoading(true); setError("");
@@ -150,24 +165,36 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
     setManifestText(""); setPreview(null); setChecked(false); setReload((n) => n + 1);
   }
 
+  async function recordOverride() {
+    if (!override || reason.trim().length < 10 || overriding) return;
+    setOverriding(true);
+    const response = await call<{ overridden: number }>("/api/company/hub-updates/waves/override", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...override, reason: reason.trim() }) }, { fallback: "The override could not be recorded.", reauth: true });
+    setOverriding(false);
+    if (!response.ok) { if (!response.reauthDeclined) setResult({ tone: "danger", text: otaMessage(response.message) }); return; }
+    const text = `Expansion override recorded for wave ${override.waveId}. A new signed wave of this release can now include other Hubs.`;
+    setOverride(null); setReason(""); setResult({ tone: "success", text }); announce(text); setReload((n) => n + 1);
+  }
+
   async function confirmAction() {
     if (!pending) return;
     setActing(true);
-    const response = await call<{ changed: number }>("/api/company/hub-updates/waves/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(pending) },
+    const response = await call<{ changed: number; admitted?: number }>("/api/company/hub-updates/waves/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(pending) },
       { fallback: "The wave could not be changed.", reauth: true });
     setActing(false);
     const done = pending; setPending(null);
     if (!response.ok) { if (!response.reauthDeclined) setResult({ tone: "danger", text: otaMessage(response.message) }); return; }
     const verb = done.action === "pause" ? "paused" : done.action === "resume" ? "resumed" : "stopped";
-    const text = `Wave ${done.waveId} ${verb} (${response.body.changed} Hub offer${response.body.changed === 1 ? "" : "s"} changed).`;
-    setResult({ tone: "success", text }); announce(text); setReload((n) => n + 1);
+    const admitted = response.body.admitted ?? 0;
+    const text = `Wave ${done.waveId} ${verb} (${response.body.changed} Hub offer${response.body.changed === 1 ? "" : "s"} changed).${admitted > 0 ? ` ${admitted} Hub${admitted === 1 ? " was" : "s were"} already approved to install and may still be doing so. Watch the progress below.` : ""}`;
+    setResult({ tone: admitted > 0 ? "warning" : "success", text }); announce(text); setReload((n) => n + 1);
   }
 
   const confirmRequest: ConfirmRequest | null = pending ? {
     title: pending.action === "revoke" ? "Stop this wave?" : pending.action === "pause" ? "Pause this wave?" : "Resume this wave?",
     body: pending.action === "revoke"
-      ? <>Dinodia will stop this wave from issuing fresh activation approvals. An approval already sent to a Hub can remain valid briefly. A Hub already installing finishes or rolls back on its own. This cannot be undone; a new signed wave is needed to try again.</>
-      : pending.action === "pause" ? <>Hubs in wave <strong>{pending.waveId}</strong> stop receiving the offer on their next check-in. {isCxo ? "You can resume it" : "The CXO can resume it"} while the signed offer is still valid.</>
+      ? <>No new install approval is given for this wave. A Hub that was already approved (within about the last 20 seconds) or is already installing cannot be interrupted: its app is offline for a few minutes while it finishes or rolls back. Stopping cannot be undone; a new signed wave is needed to try again.</>
+      : pending.action === "pause" ? <>Hubs in wave <strong>{pending.waveId}</strong> are given no new install approval. A Hub already approved or already installing cannot be interrupted and finishes or rolls back on its own. {isCxo ? "You can resume it" : "The CXO can resume it"} while the signed offer is still valid.</>
         : <>Hubs in wave <strong>{pending.waveId}</strong> will receive the offer again and install inside the signed window.</>,
     confirmLabel: pending.action === "revoke" ? "Stop wave" : pending.action === "pause" ? "Pause wave" : "Resume wave",
     destructive: pending.action === "revoke",
@@ -232,7 +259,20 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
             {wave.canStop && <Button small variant="danger" onClick={() => setPending({ releaseId: rollout.releaseId, waveId: wave.waveId, action: "revoke" })}>Stop wave</Button>}
           </div>
         </div>
-        {wave.state === "ENDED" && wave.canStop && <p className="dn-sub" style={{ margin: 0 }}>This wave has ended but still holds its Hub&apos;s update offer. Stop it before starting a new wave for that Hub.</p>}
+        {STATE_NOTE[wave.state] && <p className="dn-sub" style={{ margin: 0 }}>{STATE_NOTE[wave.state]}</p>}
+        {wave.expansionBlock && <Notice tone={wave.expansionBlock === "failed" ? "danger" : "info"} title="This release cannot go to other Hubs yet">
+          {wave.expansionBlock === "failed" ? "It failed, rolled back or went silent on a Hub in this wave. Stopping or expiry does not clear this." : "A Hub in this wave has not confirmed the release."} A new signed wave for the same Hub is still allowed.{wave.canOverride && !isCxo ? " Only the CXO can override this." : ""}
+          {wave.canOverride && isCxo && override?.waveId !== wave.waveId && <> <Button small onClick={() => { setOverride({ releaseId: rollout.releaseId, waveId: wave.waveId }); setReason(""); }}>Override for other Hubs…</Button></>}
+        </Notice>}
+        {isCxo && wave.canOverride && override?.waveId === wave.waveId && <div className="dn-stack">
+          <TextAreaField label="Reason for the expansion override" hint="Recorded with your name in the audit log. Explain why this release is safe for other Hubs." value={reason} rows={3} maxLength={500}
+            disabled={overriding} onChange={(event) => setReason(event.target.value)} />
+          <div className="dn-row" style={{ gap: 8 }}>
+            <Button small variant="danger" disabled={reason.trim().length < 10} loading={overriding} loadingLabel="Recording…" onClick={() => void recordOverride()}>Record override</Button>
+            <Button small disabled={overriding} onClick={() => setOverride(null)}>Cancel</Button>
+          </div>
+        </div>}
+        {wave.overriddenReason && <p className="dn-sub" style={{ margin: 0 }}>Expansion override recorded: {wave.overriddenReason}</p>}
         <KeyValues items={[
           { label: "Install window", value: wave.approval.installWindow },
           { label: "Offer valid until", value: <><time dateTime={wave.expiresAt}>{formatDateTime(wave.expiresAt)}</time> ({validFor(wave.expiresAt, now)})</> },
