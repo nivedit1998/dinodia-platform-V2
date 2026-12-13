@@ -12,10 +12,13 @@ const { PrismaClient } = require('../src/generated/prisma');
 const prisma = new PrismaClient({ datasources: { db: { url: process.env.DATABASE_URL } } });
 
 class AuthError extends Error { constructor(status, code) { super(code); this.status = status; this.code = code; } }
-const mod = { exports: {} };
-new Function('require', 'module', 'exports', ts.transpileModule(fs.readFileSync('src/lib/hubUpdateOffers.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText)(
-  (id) => (id === '@/lib/stage1Auth' ? { Stage1AuthError: AuthError } : require(id)), mod, mod.exports);
-const lib = mod.exports;
+const loadTs = (file) => {
+  const loaded = { exports: {} };
+  new Function('require', 'module', 'exports', ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText)(
+    (id) => (id === '@/lib/stage1Auth' ? { Stage1AuthError: AuthError } : id === '@/lib/hubUpdateLifecycle' ? loadTs('src/lib/hubUpdateLifecycle.ts') : require(id)), loaded, loaded.exports);
+  return loaded.exports;
+};
+const lib = loadTs('src/lib/hubUpdateOffers.ts');
 process.env.DINODIA_NATIVE_OTA_OFFERS_ENABLED = 'true';
 process.env.DINODIA_OTA_ARTIFACT_HOSTS = 'releases.example.invalid';
 const keys = crypto.generateKeyPairSync('ed25519');
