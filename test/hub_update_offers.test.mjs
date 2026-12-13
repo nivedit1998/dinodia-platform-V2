@@ -8,7 +8,7 @@ class AuthError extends Error { constructor(status, code) { super(code); this.st
 const module = { exports: {} };
 new Function('require', 'module', 'exports', ts.transpileModule(fs.readFileSync('src/lib/hubUpdateOffers.ts', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
-}).outputText)((id) => id === '@/lib/stage1Auth' ? { Stage1AuthError: AuthError } : require(id), module, module.exports);
+}).outputText)((id) => id === '@/lib/stage1Auth' ? { Stage1AuthError: AuthError } : id === '@/lib/hubUpdateFreeze' ? { OTA_ROLLBACK_FREEZE: false } : require(id), module, module.exports);
 const lib = module.exports;
 const read = (file) => fs.readFileSync(file, 'utf8');
 

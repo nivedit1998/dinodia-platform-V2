@@ -1,3 +1,4 @@
+import { OTA_ROLLBACK_FREEZE } from '@/lib/hubUpdateFreeze';
 import crypto from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { Stage1AuthError } from '@/lib/stage1Auth';
@@ -11,7 +12,7 @@ export const OTA_MAX_LIFETIME_MS = 72 * 60 * 60 * 1000;
 export const OTA_OFFER_WRITE_INTERVAL_MS = 5 * 60 * 1000;
 export const OTA_STATUS_STALE_MS = 15 * 60 * 1000;
 
-export function otaOffersEnabled(): boolean { return process.env.DINODIA_NATIVE_OTA_OFFERS_ENABLED === 'true'; }
+export function otaOffersEnabled(): boolean { return !OTA_ROLLBACK_FREEZE && process.env.DINODIA_NATIVE_OTA_OFFERS_ENABLED === 'true'; }
 
 export function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -110,7 +111,7 @@ export async function transitionHubUpdateOffer(tx: Db, actor: { id: string; role
   if (!offer) throw new Stage1AuthError(404, 'hub_update_offer_unavailable');
   const next = action === 'pause' ? 'PAUSED' : action === 'resume' ? 'OFFERED' : 'REVOKED';
   if (offer.state === next) return { offer: summarize(offer), idempotent: true };
-  const allowed = action === 'pause' ? offer.state === 'OFFERED' : action === 'resume' ? offer.state === 'PAUSED' && offer.expiresAt.getTime() > now.getTime() : offer.state !== 'REVOKED';
+  const allowed = action === 'pause' ? offer.state === 'OFFERED' : action === 'resume' ? !OTA_ROLLBACK_FREEZE && offer.state === 'PAUSED' && offer.expiresAt.getTime() > now.getTime() : offer.state === 'OFFERED' || offer.state === 'PAUSED';
   if (!allowed) throw new Stage1AuthError(409, 'hub_update_offer_transition_invalid');
   if (next === 'OFFERED') {
     const live = await tx.hubUpdateOffer.findFirst({ where: { hubInstallationId: offer.hubInstallationId, state: 'OFFERED' }, select: { id: true } });
@@ -185,6 +186,8 @@ type HubStatus = { updatePhase: string; updateReleaseId: string | null; updateAt
  */
 export function classifyProgress(offer: { state: string; releaseId: string; releaseVersion: string; attemptId: string; expiresAt: Date; lastOfferedAt: Date | null }, hub: HubStatus, now = new Date()): Progress {
   if (offer.state === 'REVOKED') return 'REVOKED';
+  // Written by the newer build when the Hub confirmed this attempt: history, whatever the Hub reports now.
+  if (offer.state === 'COMPLETED') return 'CLOUD_CONFIRMED';
   // A resumed transfer is reported by the Hub as "<attemptId>-r<n>" (see the Hub executor).
   const mine = hub.updateReleaseId === offer.releaseId && typeof hub.updateAttemptId === 'string'
     && (hub.updateAttemptId === offer.attemptId || (hub.updateAttemptId.startsWith(`${offer.attemptId}-r`) && /^\d{1,3}$/.test(hub.updateAttemptId.slice(offer.attemptId.length + 2))));

@@ -12,8 +12,8 @@ const load = (file, deps) => {
   }).outputText)((id) => deps[id] ?? require(id), module, module.exports);
   return module.exports;
 };
-const offers = load('src/lib/hubUpdateOffers.ts', { '@/lib/stage1Auth': { Stage1AuthError: AuthError } });
-const waves = load('src/lib/hubUpdateWaves.ts', { '@/lib/stage1Auth': { Stage1AuthError: AuthError }, '@/lib/hubUpdateOffers': offers });
+const offers = load('src/lib/hubUpdateOffers.ts', { '@/lib/hubUpdateFreeze': { OTA_ROLLBACK_FREEZE: false }, '@/lib/stage1Auth': { Stage1AuthError: AuthError } });
+const waves = load('src/lib/hubUpdateWaves.ts', { '@/lib/hubUpdateFreeze': { OTA_ROLLBACK_FREEZE: false }, '@/lib/stage1Auth': { Stage1AuthError: AuthError }, '@/lib/hubUpdateOffers': offers });
 
 const NOW = new Date('2026-12-05T12:00:00Z');
 const CXO = { id: '33333333-3333-4333-8333-333333333333', role: 'CXO' };

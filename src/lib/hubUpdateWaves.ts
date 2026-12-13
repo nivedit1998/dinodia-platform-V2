@@ -1,3 +1,4 @@
+import { OTA_ROLLBACK_FREEZE } from '@/lib/hubUpdateFreeze';
 import type { Prisma } from '@prisma/client';
 import { Stage1AuthError } from '@/lib/stage1Auth';
 import { approvalSummary, classifyProgress, otaOffersEnabled, validateOfferEnvelope, type OfferPayload, type Progress } from '@/lib/hubUpdateOffers';
@@ -120,7 +121,9 @@ export async function transitionHubUpdateWave(tx: Db, actor: { id: string; role:
   const next = action === 'pause' ? 'PAUSED' : action === 'resume' ? 'OFFERED' : 'REVOKED';
   let changed = 0;
   for (const row of rows) {
-    if (row.state === next || row.state === 'REVOKED') continue;
+    // Only open offers change. REVOKED, COMPLETED and EXPIRED are history.
+    if (row.state === next || (row.state !== 'OFFERED' && row.state !== 'PAUSED')) continue;
+    if (action === 'resume' && OTA_ROLLBACK_FREEZE) throw new Stage1AuthError(503, 'hub_update_offers_disabled');
     if (action === 'pause' && row.state !== 'OFFERED') continue;
     if (action === 'resume' && (row.state !== 'PAUSED' || row.expiresAt.getTime() <= now.getTime())) continue;
     if (action === 'resume' && await tx.hubUpdateOffer.findFirst({ where: { hubInstallationId: row.hubInstallationId, state: 'OFFERED' }, select: { id: true } })) {
