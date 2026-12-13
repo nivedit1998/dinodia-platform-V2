@@ -10,7 +10,7 @@ import { formatDateTime, formatRelative } from "../../_staff/portalCore";
 type Progress = "PAUSED" | "REVOKED" | "EXPIRED" | "OFFERED" | "DOWNLOADED" | "DEFERRED" | "INSTALLING" | "LOCALLY_HEALTHY" | "CLOUD_CONFIRMED" | "ROLLED_BACK" | "MANUAL_RECOVERY" | "FAILED" | "STALE_UNKNOWN";
 type Approval = { targetHubSerials: string[]; releaseId: string; releaseVersion: string; sequence: number; mode: string; installWindow: string; notBefore: string | null; offerValidUntil: string; manifestDigest: string };
 type WaveHub = { offerId: string; hubInstallationId: string; hubSerial: string; offerState: string; progress: Progress; resultCode: string | null; updateStatusAt: string | null; lastSeenAt: string | null };
-type Wave = { waveId: string; sequence: number; createdAt: string; expiresAt: string; state: "LIVE" | "PAUSED" | "STOPPED" | "ENDED"; approval: Approval; counts: Partial<Record<Progress, number>>; stopRecommended: boolean; hubs: WaveHub[] };
+type Wave = { waveId: string; sequence: number; createdAt: string; expiresAt: string; state: "LIVE" | "PAUSED" | "STOPPED" | "ENDED"; approval: Approval; counts: Partial<Record<Progress, number>>; stopRecommended: boolean; canStop: boolean; hubs: WaveHub[] };
 type Rollout = { releaseId: string; releaseVersion: string; waves: Wave[] };
 type ListBody = { offersEnabled?: boolean; maxWaveHubs?: number; generatedAt?: string; rollouts?: Rollout[] };
 type Target = { hubSerial: string; hubInstallationId: string | null; eligible: boolean; reason: string | null };
@@ -229,9 +229,10 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
           <div className="dn-row" style={{ gap: 8 }}>
             {wave.state === "LIVE" && <Button small onClick={() => setPending({ releaseId: rollout.releaseId, waveId: wave.waveId, action: "pause" })}>Pause wave</Button>}
             {wave.state === "PAUSED" && isCxo && <Button small onClick={() => setPending({ releaseId: rollout.releaseId, waveId: wave.waveId, action: "resume" })}>Resume wave</Button>}
-            {(wave.state === "LIVE" || wave.state === "PAUSED") && <Button small variant="danger" onClick={() => setPending({ releaseId: rollout.releaseId, waveId: wave.waveId, action: "revoke" })}>Stop wave</Button>}
+            {wave.canStop && <Button small variant="danger" onClick={() => setPending({ releaseId: rollout.releaseId, waveId: wave.waveId, action: "revoke" })}>Stop wave</Button>}
           </div>
         </div>
+        {wave.state === "ENDED" && wave.canStop && <p className="dn-sub" style={{ margin: 0 }}>This wave has ended but still holds its Hub&apos;s update offer. Stop it before starting a new wave for that Hub.</p>}
         <KeyValues items={[
           { label: "Install window", value: wave.approval.installWindow },
           { label: "Offer valid until", value: <><time dateTime={wave.expiresAt}>{formatDateTime(wave.expiresAt)}</time> ({validFor(wave.expiresAt, now)})</> },

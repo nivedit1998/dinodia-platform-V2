@@ -170,3 +170,19 @@ test('routes: start is CXO-only with recent sign-in, stop is CXO or operations m
   const preview = fs.readFileSync('src/app/api/company/hub-updates/waves/preview/route.ts', 'utf8');
   assert.match(preview, /requireEmployee\(request, \['CXO'\]\)/);
 });
+
+test('an ended wave whose offer is still recorded can be stopped, which frees the Hub for the next wave', () => withEnv(ON, async () => {
+  const env = envelope();
+  const db = fakeDb([hub(1)]);
+  const p = await waves.previewHubUpdateWave(db, env, NOW);
+  await waves.startHubUpdateWave(db, CXO, env, p.summary.manifestDigest, NOW);
+  const later = new Date('2026-12-07T12:00:00Z');
+  let [wave] = (await waves.listHubUpdateRollouts(db, later))[0].waves;
+  assert.deepEqual([wave.state, wave.canStop], ['ENDED', true]);
+  const next = envelope({ attemptId: 'wave-2', sequence: 6, releasedAt: '2026-12-07T11:00:00Z', expiresAt: '2026-12-08T11:00:00Z', activation: { notBefore: '2026-12-07T11:00:00Z', jitterSeconds: 0, window: { timeZone: 'Europe/London', startMinute: 60, endMinute: 240 } } });
+  assert.equal((await waves.previewHubUpdateWave(db, next, later)).targets[0].reason, 'hub_has_live_offer');
+  await waves.transitionHubUpdateWave(db, CXO, env.payload.releaseId, 'wave-1', 'revoke', later);
+  [wave] = (await waves.listHubUpdateRollouts(db, later))[0].waves;
+  assert.deepEqual([wave.state, wave.canStop], ['STOPPED', false]);
+  assert.equal((await waves.previewHubUpdateWave(db, next, later)).canStart, true);
+}));

@@ -143,14 +143,14 @@ export async function listHubUpdateRollouts(db: Db, now = new Date()) {
   const rows = await db.hubUpdateOffer.findMany({ orderBy: { createdAt: 'desc' }, take: 200, include: { hubInstallation: { select: {
     id: true, serialNumberSnapshot: true, updatePhase: true, updateReleaseId: true, updateAttemptId: true, activeReleaseVersion: true, updateResultCode: true,
     updateStatusAt: true, updateBusy: true, lastSuccessfulSyncAt: true, lastSeenAt: true } } } });
-  type Wave = { waveId: string; sequence: number; createdAt: string; expiresAt: string; state: 'LIVE' | 'PAUSED' | 'STOPPED' | 'ENDED'; approval: ReturnType<typeof approvalSummary>;
+  type Wave = { waveId: string; sequence: number; createdAt: string; expiresAt: string; state: 'LIVE' | 'PAUSED' | 'STOPPED' | 'ENDED'; canStop: boolean; approval: ReturnType<typeof approvalSummary>;
     counts: Partial<Record<Progress, number>>; stopRecommended: boolean;
     hubs: Array<{ offerId: string; hubInstallationId: string; hubSerial: string; offerState: string; progress: Progress; resultCode: string | null; updateStatusAt: string | null; lastSeenAt: string | null }> };
   const releases = new Map<string, { releaseId: string; releaseVersion: string; waves: Map<string, Wave> }>();
   for (const row of rows) {
     const release = releases.get(row.releaseId) ?? { releaseId: row.releaseId, releaseVersion: row.releaseVersion, waves: new Map() };
     releases.set(row.releaseId, release);
-    const wave = release.waves.get(row.attemptId) ?? { waveId: row.attemptId, sequence: row.sequence, createdAt: row.createdAt.toISOString(), expiresAt: row.expiresAt.toISOString(),
+    const wave = release.waves.get(row.attemptId) ?? { canStop: false, waveId: row.attemptId, sequence: row.sequence, createdAt: row.createdAt.toISOString(), expiresAt: row.expiresAt.toISOString(),
       state: 'ENDED', approval: approvalSummary(row), counts: {}, stopRecommended: false, hubs: [] } as Wave;
     release.waves.set(row.attemptId, wave);
     const progress = classifyProgress(row, row.hubInstallation, now);
@@ -164,6 +164,8 @@ export async function listHubUpdateRollouts(db: Db, now = new Date()) {
     const live = states.has('OFFERED') && new Date(wave.expiresAt).getTime() > now.getTime();
     const state: Wave['state'] = live ? 'LIVE' : states.has('PAUSED') && new Date(wave.expiresAt).getTime() > now.getTime() ? 'PAUSED' : states.size === 1 && states.has('REVOKED') ? 'STOPPED' : 'ENDED';
     wave.hubs.sort((a, b) => PROGRESS_ORDER.indexOf(a.progress) - PROGRESS_ORDER.indexOf(b.progress) || a.hubSerial.localeCompare(b.hubSerial));
-    return { ...wave, state };
+    // An offer stays OFFERED after it expires or succeeds, and still blocks a new wave for that Hub.
+    const canStop = states.has('OFFERED') || states.has('PAUSED');
+    return { ...wave, state, canStop };
   }).sort((a, b) => b.sequence - a.sequence || b.createdAt.localeCompare(a.createdAt)) }));
 }
