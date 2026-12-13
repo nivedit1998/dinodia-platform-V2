@@ -37,7 +37,7 @@ function load(file) {
       return found.endsWith('.ts') ? load(found) : require(path.join(root, found));
     }
     return require(id);
-  }, module, loaded.exports);
+  }, loaded, loaded.exports);
   cache.set(file, loaded.exports);
   return loaded.exports;
 }
