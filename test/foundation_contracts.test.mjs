@@ -161,6 +161,18 @@ test('readiness accepts the reviewed additive OTA offer migration only with its 
   assert.equal(isSchemaReady([{ ...offers, checksum: '0'.repeat(64) }, ...base], REQUIRED_MODEL_COUNT + 1, stage3Checksum), false, 'an unreviewed OTA offer checksum fails closed');
 });
 
+test('every registered later migration carries the checksum of its file, or readiness fails after it is applied', () => {
+  const { COMPATIBLE_ADDITIVE_MIGRATIONS, REQUIRED_MIGRATION, REQUIRED_MODEL_COUNT, isSchemaReady } = loadFoundationRuntime();
+  for (const [name, checksum] of Object.entries(COMPATIBLE_ADDITIVE_MIGRATIONS)) {
+    const file = `prisma/migrations/${name}/migration.sql`;
+    if (fs.existsSync(file)) assert.equal(checksum, createHash('sha256').update(fs.readFileSync(file)).digest('hex'), name);
+  }
+  const names = ['20261213010000_hub_update_offer_retirement', '20261122010000_hub_update_offers'];
+  const applied = names.map((migration_name) => ({ migration_name, checksum: COMPATIBLE_ADDITIVE_MIGRATIONS[migration_name] }));
+  assert.equal(isSchemaReady([...applied, { migration_name: REQUIRED_MIGRATION, checksum: 'b'.repeat(64) }], REQUIRED_MODEL_COUNT + 1, 'b'.repeat(64)), true,
+    'the retirement migration adds columns only: no further table');
+});
+
 test('Stage 10 repairs the existing analytics BEFORE trigger to preserve valid rows', () => {
   const sql = fs.readFileSync('prisma/migrations/20261008130000_stage10_analytics_maintenance_tasks/migration.sql', 'utf8');
   assert.match(sql, /CREATE OR REPLACE FUNCTION "enforce_native_history_device_class"\(\)/);
