@@ -12,8 +12,9 @@ const load = (file, deps) => {
   }).outputText)((id) => deps[id] ?? require(id), module, module.exports);
   return module.exports;
 };
-const offers = load('src/lib/hubUpdateOffers.ts', { '@/lib/stage1Auth': { Stage1AuthError: AuthError } });
-const waves = load('src/lib/hubUpdateWaves.ts', { '@/lib/stage1Auth': { Stage1AuthError: AuthError }, '@/lib/hubUpdateOffers': offers });
+const lifecycle = load('src/lib/hubUpdateLifecycle.ts', {});
+const offers = load('src/lib/hubUpdateOffers.ts', { '@/lib/stage1Auth': { Stage1AuthError: AuthError }, '@/lib/hubUpdateLifecycle': lifecycle });
+const waves = load('src/lib/hubUpdateWaves.ts', { '@/lib/stage1Auth': { Stage1AuthError: AuthError }, '@/lib/hubUpdateOffers': offers, '@/lib/hubUpdateLifecycle': lifecycle });
 
 const NOW = new Date('2026-12-05T12:00:00Z');
 const CXO = { id: '33333333-3333-4333-8333-333333333333', role: 'CXO' };
@@ -45,10 +46,11 @@ function fakeDb(hubs, seed = []) {
   const rows = [...seed]; const audits = []; let counter = 0;
   const byId = (id) => hubs.find((h) => h.id === id);
   const match = (r, where = {}) => Object.entries(where).every(([k, v]) => {
+    if (k === 'OR') return v.some((branch) => match(r, branch));
     if (v && typeof v === 'object' && 'in' in v) return v.in.includes(r[k]);
     if (v && typeof v === 'object' && 'not' in v) return r[k] !== v.not;
     if (v && typeof v === 'object' && 'gt' in v) return r[k] > v.gt;
-    return r[k] === v;
+    return (r[k] ?? null) === v;
   });
   const withHub = (r) => ({ ...r, hubInstallation: byId(r.hubInstallationId) });
   return { rows, audits,
@@ -65,7 +67,7 @@ function fakeDb(hubs, seed = []) {
         if (rows.some((r) => r.hubInstallationId === data.hubInstallationId && r.attemptId === data.attemptId)) throw Object.assign(new Error('unique'), { code: 'P2002' });
         counter += 1; const row = { id: `offer-${counter}`, createdAt: NOW, stateChangedAt: NOW, firstOfferedAt: null, lastOfferedAt: null, offerCount: 0, state: 'OFFERED', ...data }; rows.push(row); return row;
       },
-      updateMany: async ({ where, data }) => { const row = rows.find((r) => r.id === where.id && r.state === where.state); if (!row) return { count: 0 }; Object.assign(row, data); return { count: 1 }; },
+      updateMany: async ({ where, data }) => { const found = rows.filter((r) => match(r, where)); found.forEach((r) => Object.assign(r, data)); return { count: found.length }; },
     },
     auditEvent: { create: async ({ data }) => { audits.push(data); } },
   };
@@ -134,7 +136,7 @@ test('waves advance manually: the next wave waits until every Hub in earlier wav
   await waves.startHubUpdateWave(db, CXO, second, p2.summary.manifestDigest, NOW);
   const rollouts = await waves.listHubUpdateRollouts(db, NOW);
   assert.equal(rollouts.length, 1);
-  assert.deepEqual(rollouts[0].waves.map((w) => [w.waveId, w.state]), [['wave-2', 'LIVE'], ['wave-1', 'LIVE']]);
+  assert.deepEqual(rollouts[0].waves.map((w) => [w.waveId, w.state]), [['wave-2', 'LIVE'], ['wave-1', 'COMPLETED']]);
   assert.equal(rollouts[0].waves[1].hubs[0].progress, 'CLOUD_CONFIRMED');
 }));
 
@@ -171,18 +173,158 @@ test('routes: start is CXO-only with recent sign-in, stop is CXO or operations m
   assert.match(preview, /requireEmployee\(request, \['CXO'\]\)/);
 });
 
-test('an ended wave whose offer is still recorded can be stopped, which frees the Hub for the next wave', () => withEnv(ON, async () => {
-  const env = envelope();
-  const db = fakeDb([hub(1)]);
-  const p = await waves.previewHubUpdateWave(db, env, NOW);
-  await waves.startHubUpdateWave(db, CXO, env, p.summary.manifestDigest, NOW);
-  const later = new Date('2026-12-07T12:00:00Z');
-  let [wave] = (await waves.listHubUpdateRollouts(db, later))[0].waves;
-  assert.deepEqual([wave.state, wave.canStop], ['ENDED', true]);
-  const next = envelope({ attemptId: 'wave-2', sequence: 6, releasedAt: '2026-12-07T11:00:00Z', expiresAt: '2026-12-08T11:00:00Z', activation: { notBefore: '2026-12-07T11:00:00Z', jitterSeconds: 0, window: { timeZone: 'Europe/London', startMinute: 60, endMinute: 240 } } });
-  assert.equal((await waves.previewHubUpdateWave(db, next, later)).targets[0].reason, 'hub_has_live_offer');
-  await waves.transitionHubUpdateWave(db, CXO, env.payload.releaseId, 'wave-1', 'revoke', later);
-  [wave] = (await waves.listHubUpdateRollouts(db, later))[0].waves;
-  assert.deepEqual([wave.state, wave.canStop], ['STOPPED', false]);
-  assert.equal((await waves.previewHubUpdateWave(db, next, later)).canStart, true);
+// ---- retirement, unresolved activations and the expansion gate (OTA hardening) ----------------
+
+const at = (iso) => new Date(iso);
+const LATER = at('2026-12-07T12:00:00Z'); // after wave-1 expired
+const nextEnvelope = (extra = {}) => envelope({ attemptId: 'wave-2', sequence: 6, releasedAt: '2026-12-07T11:00:00Z', expiresAt: '2026-12-08T11:00:00Z',
+  activation: { notBefore: '2026-12-07T11:00:00Z', jitterSeconds: 0, window: { timeZone: 'Europe/London', startMinute: 60, endMinute: 240 } }, ...extra });
+async function started(hubs, env = envelope()) {
+  const db = fakeDb(hubs);
+  const preview = await waves.previewHubUpdateWave(db, env, NOW);
+  await waves.startHubUpdateWave(db, CXO, env, preview.summary.manifestDigest, NOW);
+  return db;
+}
+const deliver = (row, when = NOW) => Object.assign(row, { offerCount: 1, firstOfferedAt: when, lastOfferedAt: when, authorizedAt: when });
+const report = (h, phase, extra = {}) => Object.assign(h, { updatePhase: phase, updateReleaseId: envelope().payload.releaseId, updateAttemptId: 'wave-1', updateStatusAt: at('2026-12-05T12:05:00Z'),
+  activeReleaseVersion: phase === 'active' ? '2.0.3' : '2.0.2', updateBusy: false, lastSuccessfulSyncAt: at('2026-12-05T12:06:00Z'), updateResultCode: phase === 'active' ? 'ACTIVATED' : null, ...extra });
+const start = async (db, env, now) => waves.startHubUpdateWave(db, CXO, env, (await waves.previewHubUpdateWave(db, env, now)).summary.manifestDigest, now);
+const onlyWave = async (db, now, id = 'wave-1') => (await waves.listHubUpdateRollouts(db, now))[0].waves.find((w) => w.waveId === id);
+
+test('a confirmed offer is retired to COMPLETED with its evidence, and a later report cannot erase it', () => withEnv(ON, async () => {
+  const h1 = hub(1); const db = await started([h1]);
+  deliver(db.rows[0]); report(h1, 'active');
+  const before = JSON.stringify(db.rows);
+  assert.equal((await onlyWave(db, NOW)).state, 'COMPLETED');
+  assert.equal(JSON.stringify(db.rows), before, 'listing writes nothing');
+  await lifecycle.reconcileHubUpdateOffers(db, { hubInstallationIds: ['hub-1'] }, at('2026-12-05T12:06:00Z'));
+  assert.deepEqual([db.rows[0].state, db.rows[0].outcome], ['COMPLETED', 'CONFIRMED']);
+  assert.equal(db.rows[0].outcomeEvidence.attemptId, 'wave-1');
+  report(h1, 'failed', { updateAttemptId: 'something-else', updateReleaseId: 'native-v2-bbbbbbbbbbbbbbbbbbbbbbbb', updateResultCode: 'DOWNLOAD_INTERRUPTED' });
+  await lifecycle.reconcileHubUpdateOffers(db, {}, LATER);
+  const wave = await onlyWave(db, LATER);
+  assert.deepEqual([db.rows[0].state, wave.state, wave.hubs[0].progress, wave.canStop], ['COMPLETED', 'COMPLETED', 'CLOUD_CONFIRMED', false]);
 }));
+
+test('stale or mismatched evidence never completes an offer', () => withEnv(ON, async () => {
+  for (const [label, extra] of [
+    ['no sync after the report', { lastSuccessfulSyncAt: at('2026-12-05T12:04:00Z') }],
+    ['another attempt', { updateAttemptId: 'wave-0' }],
+    ['another release', { updateReleaseId: 'native-v2-bbbbbbbbbbbbbbbbbbbbbbbb' }],
+    ['another installed version', { activeReleaseVersion: '2.0.2' }],
+  ]) {
+    const h1 = hub(1); const db = await started([h1]);
+    deliver(db.rows[0]); report(h1, 'active', extra);
+    await lifecycle.reconcileHubUpdateOffers(db, {}, at('2026-12-05T12:10:00Z'));
+    assert.deepEqual([db.rows[0].state, db.rows[0].outcome ?? null], ['OFFERED', null], label);
+  }
+}));
+
+test('an undelivered offer that expires frees its Hub automatically; nothing is written until a start', () => withEnv(ON, async () => {
+  const db = await started([hub(1)]);
+  const wave = await onlyWave(db, LATER);
+  assert.deepEqual([wave.state, wave.canStop, wave.expansionBlock], ['EXPIRED', false, null]);
+  const preview = await waves.previewHubUpdateWave(db, nextEnvelope(), LATER);
+  assert.equal(preview.canStart, true);
+  assert.equal(db.rows[0].state, 'OFFERED', 'preview is read-only');
+  await start(db, nextEnvelope(), LATER);
+  assert.deepEqual(db.rows.map((r) => r.state), ['EXPIRED', 'OFFERED']);
+  assert.equal((await waves.transitionHubUpdateWave(db, CXO, envelope().payload.releaseId, 'wave-1', 'resume', LATER)).changed, 0);
+}));
+
+test('an attempt already admitted blocks a new offer until its result is known, even after stop or expiry', () => withEnv(ON, async () => {
+  const h1 = hub(1); const db = await started([h1]);
+  deliver(db.rows[0]);
+  const stopped = await waves.transitionHubUpdateWave(db, OPS, envelope().payload.releaseId, 'wave-1', 'revoke', at('2026-12-05T12:01:00Z'));
+  assert.equal(stopped.admitted, 1, 'the operator is told the Hub may still be installing');
+  let wave = await onlyWave(db, at('2026-12-05T12:02:00Z'));
+  assert.deepEqual([wave.state, wave.hubs[0].progress], ['AWAITING_CONFIRMATION', 'AWAITING_CONFIRMATION']);
+  const newer = nextEnvelope({ releaseId: 'native-v2-cccccccccccccccccccccccc' });
+  assert.equal((await waves.previewHubUpdateWave(db, newer, LATER)).targets[0].reason, 'hub_activation_unresolved');
+  await assert.rejects(() => start(db, newer, LATER), { code: 'hub_update_wave_target_hub_activation_unresolved' });
+  // A sync inside the settle bound proves nothing; one after it, with the updater at rest, does.
+  Object.assign(h1, { updatePhase: 'idle', lastSuccessfulSyncAt: at('2026-12-05T12:05:00Z') });
+  assert.equal((await waves.previewHubUpdateWave(db, newer, LATER)).canStart, false);
+  h1.lastSuccessfulSyncAt = at('2026-12-05T12:20:00Z');
+  assert.equal((await waves.previewHubUpdateWave(db, newer, LATER)).canStart, true);
+}));
+
+test('a late authenticated report records the outcome of an expired or stopped offer', () => withEnv(ON, async () => {
+  for (const [end, phase, outcome, state] of [['expire', 'active', 'CONFIRMED', 'COMPLETED'], ['revoke', 'active', 'CONFIRMED', 'REVOKED'], ['expire', 'rolled_back', 'ROLLED_BACK', 'EXPIRED']]) {
+    const h1 = hub(1); const db = await started([h1]);
+    deliver(db.rows[0]);
+    if (end === 'revoke') await waves.transitionHubUpdateWave(db, OPS, envelope().payload.releaseId, 'wave-1', 'revoke', NOW);
+    await lifecycle.reconcileHubUpdateOffers(db, {}, LATER);
+    report(h1, phase, { updateStatusAt: LATER, lastSuccessfulSyncAt: at('2026-12-07T12:01:00Z') });
+    await lifecycle.reconcileHubUpdateOffers(db, {}, at('2026-12-07T12:01:00Z'));
+    assert.deepEqual([db.rows[0].state, db.rows[0].outcome], [state, outcome], `${end} then ${phase}`);
+  }
+}));
+
+test('stopping or expiring a failed or silent wave does not let the release reach another Hub', () => withEnv(ON, async () => {
+  const second = envelope({ attemptId: 'wave-2', sequence: 6, targetHubSerials: ['PI-2'] });
+  for (const failed of [true, false]) {
+    const h1 = hub(1); const db = await started([h1, hub(2)]);
+    deliver(db.rows[0]);
+    if (failed) report(h1, 'rolled_back');
+    await waves.transitionHubUpdateWave(db, OPS, envelope().payload.releaseId, 'wave-1', 'revoke', at('2026-12-05T12:30:00Z'));
+    const preview = await waves.previewHubUpdateWave(db, second, at('2026-12-05T13:00:00Z'));
+    assert.equal(preview.blocker, failed ? 'hub_update_wave_blocked_by_failure' : 'hub_update_wave_previous_not_confirmed');
+    await assert.rejects(() => start(db, second, at('2026-12-05T13:00:00Z')), { code: preview.blocker });
+    const wave = await onlyWave(db, at('2026-12-05T13:00:00Z'));
+    assert.deepEqual([wave.canOverride, wave.expansionBlock], [true, failed ? 'failed' : 'not_confirmed']);
+    // Retrying the same Hub is not expansion.
+    h1.lastSuccessfulSyncAt = at('2026-12-05T12:55:00Z');
+    assert.equal((await waves.previewHubUpdateWave(db, envelope({ attemptId: 'retry-1', sequence: 7 }), at('2026-12-05T13:00:00Z'))).canStart, true);
+  }
+}));
+
+test('a stopped offer that never reached its Hub blocks nothing', () => withEnv(ON, async () => {
+  const db = await started([hub(1), hub(2)]);
+  await waves.transitionHubUpdateWave(db, OPS, envelope().payload.releaseId, 'wave-1', 'revoke', NOW);
+  assert.equal((await waves.previewHubUpdateWave(db, envelope({ attemptId: 'wave-2', sequence: 6, targetHubSerials: ['PI-2'] }), NOW)).canStart, true);
+}));
+
+test('the expansion override is a separate CXO decision with a reason and an audit entry, only on a closed wave', () => withEnv(ON, async () => {
+  const h1 = hub(1); const db = await started([h1, hub(2)]);
+  deliver(db.rows[0]); report(h1, 'rolled_back');
+  const release = envelope().payload.releaseId; const when = at('2026-12-05T13:00:00Z');
+  await assert.rejects(() => waves.overrideHubUpdateExpansion(db, CXO, release, 'wave-1', 'Pilot Hub has a known local fault', when), { code: 'hub_update_override_wave_still_open' });
+  await waves.transitionHubUpdateWave(db, OPS, release, 'wave-1', 'revoke', when);
+  await assert.rejects(() => waves.overrideHubUpdateExpansion(db, OPS, release, 'wave-1', 'Pilot Hub has a known local fault', when), { code: 'employee_role_denied' });
+  await assert.rejects(() => waves.overrideHubUpdateExpansion(db, CXO, release, 'wave-1', 'ok', when), { code: 'hub_update_override_reason_required' });
+  assert.equal((await waves.overrideHubUpdateExpansion(db, CXO, release, 'wave-1', 'Pilot Hub has a known local fault', when)).overridden, 1);
+  assert.equal(db.audits.find((a) => a.action === 'hub_update_expansion_override').metadata.reason, 'Pilot Hub has a known local fault');
+  assert.equal((await waves.previewHubUpdateWave(db, envelope({ attemptId: 'wave-2', sequence: 6, targetHubSerials: ['PI-2'] }), when)).canStart, true);
+  await assert.rejects(() => waves.overrideHubUpdateExpansion(db, CXO, release, 'wave-1', 'Pilot Hub has a known local fault', when), { code: 'hub_update_override_not_needed' });
+}));
+
+test('a lease is issued only by a compare-and-set on a live offer, and its time is recorded', () => withEnv(ON, async () => {
+  const h1 = hub(1); const db = await started([h1]);
+  db.hubInstallation.findUnique = async () => h1;
+  db.hubUpdateOffer.update = async ({ where, data }) => { const row = db.rows.find((r) => r.id === where.id); Object.assign(row, { lastOfferedAt: data.lastOfferedAt ?? row.lastOfferedAt, offerCount: (row.offerCount || 0) + 1 }); return row; };
+  const offered = await offers.selectOfferForHub(db, { id: 'hub-1' }, NOW);
+  assert.equal(offered.mode, 'activate'); assert.equal(db.rows[0].authorizedAt, NOW);
+  assert.equal(await offers.selectOfferForHub(db, { id: 'hub-1' }, LATER), null, 'no lease after expiry');
+  // A stop or retirement that commits between the read and the issue wins.
+  const issue = db.hubUpdateOffer.updateMany;
+  db.hubUpdateOffer.updateMany = async (args) => { db.rows[0].state = 'REVOKED'; return issue(args); };
+  assert.equal(await offers.selectOfferForHub(db, { id: 'hub-1' }, at('2026-12-05T12:30:00Z')), null);
+  assert.equal(db.rows[0].authorizedAt, NOW, 'no new admission recorded');
+}));
+
+test('retirement is compare-and-set: a row another request changed is left alone', () => withEnv(ON, async () => {
+  const h1 = hub(1); const db = await started([h1]);
+  deliver(db.rows[0]); report(h1, 'active');
+  const read = db.hubUpdateOffer.findMany;
+  db.hubUpdateOffer.findMany = async (args) => { const rows = await read(args); const stale = rows.map((r) => ({ ...r })); db.rows[0].state = 'REVOKED'; return stale; };
+  assert.equal((await lifecycle.reconcileHubUpdateOffers(db, {}, LATER)).changed, 0);
+  assert.deepEqual([db.rows[0].state, db.rows[0].outcome ?? null], ['REVOKED', null]);
+}));
+
+test('override route: CXO only, recent sign-in, same origin and serialisable', () => {
+  const route = fs.readFileSync('src/app/api/company/hub-updates/waves/override/route.ts', 'utf8');
+  assert.match(route, /requireEmployeeRecentAuth\(request, \['CXO'\]\)/);
+  assert.match(route, /readWaveBody\(request, \['releaseId', 'waveId', 'reason'\]/);
+  assert.match(route, /isolationLevel: 'Serializable'/);
+});

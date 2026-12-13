@@ -6,9 +6,13 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url), ts = require('typescript');
 class AuthError extends Error { constructor(status, code) { super(code); this.status = status; this.code = code; } }
 const module = { exports: {} };
+const lifecycle = { exports: {} };
+new Function('require', 'module', 'exports', ts.transpileModule(fs.readFileSync('src/lib/hubUpdateLifecycle.ts', 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+}).outputText)(require, lifecycle, lifecycle.exports);
 new Function('require', 'module', 'exports', ts.transpileModule(fs.readFileSync('src/lib/hubUpdateOffers.ts', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
-}).outputText)((id) => id === '@/lib/stage1Auth' ? { Stage1AuthError: AuthError } : require(id), module, module.exports);
+}).outputText)((id) => id === '@/lib/stage1Auth' ? { Stage1AuthError: AuthError } : id === '@/lib/hubUpdateLifecycle' ? lifecycle.exports : require(id), module, module.exports);
 const lib = module.exports;
 const read = (file) => fs.readFileSync(file, 'utf8');
 
@@ -51,6 +55,21 @@ function fakeDb(seed = []) {
         let found = rows.filter((r) => r.hubInstallationId === where.hubInstallationId && (!where.state || r.state === where.state) && (!where.expiresAt || r.expiresAt > where.expiresAt.gt));
         if (orderBy?.sequence === 'desc') found = [...found].sort((a, b) => b.sequence - a.sequence);
         return found[0] || null;
+      },
+      findMany: async ({ where = {} }) => {
+        const match = (r, w) => Object.entries(w).every(([k, v]) => {
+          if (k === 'OR') return v.some((branch) => match(r, branch));
+          if (v && typeof v === 'object' && 'in' in v) return (k === 'hubInstallationId' ? v.in : v.in).includes(r[k]);
+          if (v && typeof v === 'object' && 'gt' in v) return r[k] > v.gt;
+          return (r[k] ?? null) === v;
+        });
+        const evidence = { updatePhase: 'idle', updateReleaseId: null, updateAttemptId: null, activeReleaseVersion: '2.0.0', updateResultCode: null, updateStatusAt: null, updateBusy: false, lastSuccessfulSyncAt: null, ...(db.active || {}) };
+        return rows.filter((r) => match(r, where)).map((r) => ({ ...r, hubInstallation: evidence }));
+      },
+      updateMany: async ({ where, data }) => {
+        const found = rows.filter((r) => r.id === where.id && (where.state === undefined || r.state === where.state) && (where.expiresAt === undefined || r.expiresAt > where.expiresAt.gt) && (where.outcome === undefined || (r.outcome ?? null) === where.outcome));
+        for (const row of found) { Object.assign(row, data); writes.push(data); }
+        return { count: found.length };
       },
       create: async ({ data }) => { counter += 1; const row = { id: `offer-${counter}`, createdAt: NOW, stateChangedAt: NOW, firstOfferedAt: null, lastOfferedAt: null, offerCount: 0, state: 'OFFERED', ...data }; rows.push(row); return row; },
       update: async ({ where, data }) => { const row = rows.find((r) => r.id === where.id); if (where.state && row.state !== where.state) throw Object.assign(new Error('offer changed'), { code: 'P2025' }); writes.push(data); for (const [k, v] of Object.entries(data)) { if (v && typeof v === 'object' && 'increment' in v) row[k] += v.increment; else row[k] = v; } return row; },
@@ -197,8 +216,13 @@ test('progress separates offered, downloaded, deferred, installing, locally heal
   const cases = [
     [offer(), hub(), 'OFFERED'],
     [offer({ state: 'PAUSED' }), hub(), 'PAUSED'],
-    [offer({ state: 'REVOKED' }), hub(), 'REVOKED'],
-    [offer({ expiresAt: at(-5) }), hub(), 'EXPIRED'],
+    [offer({ state: 'REVOKED', lastOfferedAt: null }), hub(), 'REVOKED'],
+    // Delivered to the Hub and not yet accounted for: it may still be installing.
+    [offer({ state: 'REVOKED' }), hub(), 'AWAITING_CONFIRMATION'],
+    [offer({ state: 'REVOKED' }), hub({ lastSuccessfulSyncAt: at(25) }), 'REVOKED'],
+    [offer({ state: 'COMPLETED' }), hub(), 'CLOUD_CONFIRMED'],
+    [offer({ state: 'EXPIRED', expiresAt: at(-5), outcome: 'ROLLED_BACK' }), hub(), 'ROLLED_BACK'],
+    [offer({ expiresAt: at(-5), lastOfferedAt: null }), hub(), 'EXPIRED'],
     [offer(), hub({ ...mine, updatePhase: 'staged' }), 'DOWNLOADED'],
     [offer(), hub({ ...mine, updatePhase: 'staged', updateResultCode: 'DEFERRED_OUTSIDE_WINDOW' }), 'DEFERRED'],
     [offer(), hub({ ...mine, updatePhase: 'activating', updateBusy: true }), 'INSTALLING'],

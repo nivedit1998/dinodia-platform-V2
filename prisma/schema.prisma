@@ -2688,6 +2688,14 @@ model HubUpdateOffer {
   firstOfferedAt           DateTime?
   lastOfferedAt            DateTime?
   offerCount               Int      @default(0)
+  // Retirement: when a Hub was last allowed to switch, what it proved, and any explicit CXO override.
+  authorizedAt                  DateTime?
+  outcome                       String?   @db.VarChar(16)
+  outcomeAt                     DateTime?
+  outcomeEvidence               Json?
+  expansionOverrideAt           DateTime?
+  expansionOverrideByEmployeeId String?   @db.Uuid
+  expansionOverrideReason       String?   @db.VarChar(500)
 
   hubInstallation HubInstallation @relation(fields: [hubInstallationId], references: [id], onDelete: Cascade)
 

@@ -6,6 +6,8 @@ import { authenticateHub } from '@/lib/stage1HubAuth';
 import { buildHubCloudConfiguration, finalizeHubCloudConfiguration } from '@/lib/hubCloudConfiguration';
 import { applyHubSyncEvent, assertUsageClosureRecoveryCurrent } from '@/lib/hubSyncIngestion';
 import { suppressedSyncEvents } from '@/lib/deletionReferences';
+import { otaOffersEnabled } from '@/lib/hubUpdateOffers';
+import { reconcileHubUpdateOffers } from '@/lib/hubUpdateLifecycle';
 import { acknowledgeAppliedTenantPolicy } from '@/lib/hubTenantPolicyAcknowledgement';
 import { canReconcileHubSyncStream, HUB_SYNC_MAX_BODY_BYTES, HUB_SYNC_PROCESSING_MAX_EVENTS, hubSyncBodyHash, isInstallationBootstrapEvent, validateHubSyncEnvelope, type HubSyncEnvelope, type HubSyncEvent } from '@/lib/hubSyncEnvelope';
 import { resolveNativeInstallationSyncMode } from '@/lib/nativeInstallationSyncMode';
@@ -399,6 +401,9 @@ export async function POST(request: Request) {
             fromSequence: envelope.fromSequence, toSequence: envelope.toSequence,
             bodyHash, now,
           });
+          // OTA: the report applied above and the sync recorded here are the evidence that retires an offer.
+          // In this transaction, so a later report cannot erase the result before it is kept.
+          if (otaOffersEnabled()) await reconcileHubUpdateOffers(tx, { hubInstallationIds: [current.id] }, now);
           return response;
         }, {
           isolationLevel: Prisma.TransactionIsolationLevel.Serializable,

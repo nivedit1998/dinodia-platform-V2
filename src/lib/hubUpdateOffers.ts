@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { Stage1AuthError } from '@/lib/stage1Auth';
+import { activationUnresolved, HUB_EVIDENCE_SELECT, OTA_AUTHORIZED_WRITE_INTERVAL_MS, reconcileHubUpdateOffers, reportedOutcome, reportMatches } from '@/lib/hubUpdateLifecycle';
 
 // OTA release offers. Platform decides WHO MAY BE SHOWN a signed release; it never builds,
 // signs, or serves release bytes (those come from the approved artifact origin) and a Hub
@@ -90,6 +91,8 @@ export async function createHubUpdateOffer(tx: Db, actor: { id: string; role: st
     if (existing.manifestDigest === offer.manifestDigest) return { offer: summarize(existing), idempotent: true };
     throw new Stage1AuthError(409, 'hub_update_attempt_reused');
   }
+  await reconcileHubUpdateOffers(tx, { hubInstallationIds: [hub.id] }, now);
+  await assertNoUnresolvedActivation(tx, hub.id);
   const latest = await tx.hubUpdateOffer.findFirst({ where: { hubInstallationId: hub.id }, orderBy: { sequence: 'desc' }, select: { sequence: true } });
   if (latest && offer.payload.sequence <= latest.sequence) throw new Stage1AuthError(409, 'hub_update_sequence_not_newer');
   const live = await tx.hubUpdateOffer.findFirst({ where: { hubInstallationId: hub.id, state: 'OFFERED' }, select: { id: true } });
@@ -103,18 +106,29 @@ export async function createHubUpdateOffer(tx: Db, actor: { id: string; role: st
   return { offer: summarize(created), idempotent: false };
 }
 
+/** A fresh offer must never race a lease whose result is still unknown. */
+async function assertNoUnresolvedActivation(tx: Db, hubInstallationId: string) {
+  const rows = await tx.hubUpdateOffer.findMany({ where: { hubInstallationId, state: { in: ['EXPIRED', 'REVOKED'] }, outcome: null, mode: 'ACTIVATE' },
+    include: { hubInstallation: { select: HUB_EVIDENCE_SELECT } } });
+  if (rows.some((row) => activationUnresolved(row, row.hubInstallation))) throw new Stage1AuthError(409, 'hub_update_activation_unresolved');
+}
+
 export type OfferAction = 'pause' | 'resume' | 'revoke';
 
 export async function transitionHubUpdateOffer(tx: Db, actor: { id: string; role: string }, offerId: string, action: OfferAction, now = new Date()) {
+  const target = await tx.hubUpdateOffer.findUnique({ where: { id: offerId }, select: { hubInstallationId: true } });
+  if (!target) throw new Stage1AuthError(404, 'hub_update_offer_unavailable');
+  await reconcileHubUpdateOffers(tx, { hubInstallationIds: [target.hubInstallationId] }, now);
   const offer = await tx.hubUpdateOffer.findUnique({ where: { id: offerId }, include: { hubInstallation: { select: { homeId: true } } } });
   if (!offer) throw new Stage1AuthError(404, 'hub_update_offer_unavailable');
   const next = action === 'pause' ? 'PAUSED' : action === 'resume' ? 'OFFERED' : 'REVOKED';
   if (offer.state === next) return { offer: summarize(offer), idempotent: true };
-  const allowed = action === 'pause' ? offer.state === 'OFFERED' : action === 'resume' ? offer.state === 'PAUSED' && offer.expiresAt.getTime() > now.getTime() : offer.state !== 'REVOKED';
+  const allowed = action === 'pause' ? offer.state === 'OFFERED' : action === 'resume' ? offer.state === 'PAUSED' && offer.expiresAt.getTime() > now.getTime() : offer.state === 'OFFERED' || offer.state === 'PAUSED';
   if (!allowed) throw new Stage1AuthError(409, 'hub_update_offer_transition_invalid');
   if (next === 'OFFERED') {
     const live = await tx.hubUpdateOffer.findFirst({ where: { hubInstallationId: offer.hubInstallationId, state: 'OFFERED' }, select: { id: true } });
     if (live) throw new Stage1AuthError(409, 'hub_update_offer_already_active');
+    await assertNoUnresolvedActivation(tx, offer.hubInstallationId);
   }
   let updated;
   try {
@@ -159,51 +173,61 @@ export async function selectOfferForHub(db: Db, hub: { id: string }, now = new D
   if (!trust || String(trust.updaterTrustState || '').toUpperCase() !== 'READY') return null;
   // Once the Hub reports this exact release active there is nothing left to offer: stop the
   // per-poll bandwidth and the bounded offer-bookkeeping writes.
-  if (trust.updatePhase === 'active' && trust.updateReleaseId === offer.releaseId && trust.activeReleaseVersion === offer.releaseVersion
-    && typeof trust.updateAttemptId === 'string' && (trust.updateAttemptId === offer.attemptId || trust.updateAttemptId.startsWith(`${offer.attemptId}-r`))) return null;
+  if (trust.updatePhase === 'active' && trust.activeReleaseVersion === offer.releaseVersion && reportMatches(offer, trust)) return null;
   if (!offer.lastOfferedAt || now.getTime() - offer.lastOfferedAt.getTime() >= OTA_OFFER_WRITE_INTERVAL_MS) {
     await db.hubUpdateOffer.update({ where: { id: offer.id }, data: { lastOfferedAt: now, offerCount: { increment: 1 }, ...(offer.firstOfferedAt ? {} : { firstOfferedAt: now }) } });
   }
-  // This final conditional read is the issuance point. An overlapping stop wins
-  // if committed before this read. An already issued lease retains its original deadline.
-  if (offer.mode === 'ACTIVATE' && !await db.hubUpdateOffer.findFirst({
-    where: { id: offer.id, hubInstallationId: hub.id, state: 'OFFERED', expiresAt: { gt: now } },
-  })) return null;
+  // This conditional step is the issuance point: a stop or retirement that committed first wins. A lease
+  // already issued cannot be recalled, so its time is recorded for the unresolved-activation rule.
+  if (offer.mode === 'ACTIVATE') {
+    const open = { id: offer.id, hubInstallationId: hub.id, state: 'OFFERED', expiresAt: { gt: now } };
+    const recent = offer.authorizedAt && now.getTime() - offer.authorizedAt.getTime() < OTA_AUTHORIZED_WRITE_INTERVAL_MS;
+    const issued = recent
+      ? Boolean(await db.hubUpdateOffer.findFirst({ where: open }))
+      : (await db.hubUpdateOffer.updateMany({ where: open, data: { authorizedAt: now } })).count === 1;
+    if (!issued) return null;
+  }
   return { offerId: offer.id, mode: offer.mode === 'ACTIVATE' ? 'activate' : 'stage', envelope: offer.envelope, activationLeaseMs: offer.mode === 'ACTIVATE' ? Math.min(20_000, offer.expiresAt.getTime() - now.getTime()) : null };
 }
 
-export type Progress = 'PAUSED' | 'REVOKED' | 'EXPIRED' | 'OFFERED' | 'DOWNLOADED' | 'DEFERRED' | 'INSTALLING' | 'LOCALLY_HEALTHY' | 'CLOUD_CONFIRMED'
+export type Progress = 'PAUSED' | 'REVOKED' | 'EXPIRED' | 'AWAITING_CONFIRMATION' | 'OFFERED' | 'DOWNLOADED' | 'DEFERRED' | 'INSTALLING' | 'LOCALLY_HEALTHY' | 'CLOUD_CONFIRMED'
   | 'ROLLED_BACK' | 'MANUAL_RECOVERY' | 'FAILED' | 'STALE_UNKNOWN';
 
 type HubStatus = { updatePhase: string; updateReleaseId: string | null; updateAttemptId: string | null; activeReleaseVersion: string | null; updateResultCode: string | null;
   updateStatusAt: Date | null; updateBusy: boolean; lastSuccessfulSyncAt: Date | null };
+type ProgressOffer = { state: string; releaseId: string; releaseVersion: string; attemptId: string; expiresAt: Date; lastOfferedAt: Date | null;
+  mode?: string; authorizedAt?: Date | null; outcome?: string | null; expansionOverrideAt?: Date | null };
 
 /**
  * Honest per-Hub progress. A stale report is never read as proof of anything, and "locally
  * healthy" (the Hub says its new build is serving) stays distinct from "cloud confirmed" (the
- * Hub then completed an authenticated sync after the install).
+ * Hub then completed an authenticated sync after the install). A recorded result is history:
+ * a later report about something else does not change it.
  */
-export function classifyProgress(offer: { state: string; releaseId: string; releaseVersion: string; attemptId: string; expiresAt: Date; lastOfferedAt: Date | null }, hub: HubStatus, now = new Date()): Progress {
-  if (offer.state === 'REVOKED') return 'REVOKED';
-  // A resumed transfer is reported by the Hub as "<attemptId>-r<n>" (see the Hub executor).
-  const mine = hub.updateReleaseId === offer.releaseId && typeof hub.updateAttemptId === 'string'
-    && (hub.updateAttemptId === offer.attemptId || (hub.updateAttemptId.startsWith(`${offer.attemptId}-r`) && /^\d{1,3}$/.test(hub.updateAttemptId.slice(offer.attemptId.length + 2))));
+export function classifyProgress(offer: ProgressOffer, hub: HubStatus, now = new Date()): Progress {
+  const row = { ...offer, mode: offer.mode ?? 'ACTIVATE' };
+  if (row.outcome === 'CONFIRMED' || row.state === 'COMPLETED' || reportedOutcome(row, hub) === 'CONFIRMED') return 'CLOUD_CONFIRMED';
+  const recorded = (row.outcome && row.outcome !== 'CONFIRMED' ? row.outcome : null) as Progress | null;
+  const ended = row.state === 'REVOKED' || row.state === 'EXPIRED' || row.expiresAt.getTime() <= now.getTime();
+  const mine = reportMatches(row, hub);
   const fresh = hub.updateStatusAt && now.getTime() - hub.updateStatusAt.getTime() <= OTA_STATUS_STALE_MS;
   const code = String(hub.updateResultCode || '');
   if (mine) {
-    if (hub.updatePhase === 'active' && hub.activeReleaseVersion === offer.releaseVersion) {
-      return hub.lastSuccessfulSyncAt && hub.updateStatusAt && hub.lastSuccessfulSyncAt.getTime() > hub.updateStatusAt.getTime() ? 'CLOUD_CONFIRMED' : (fresh ? 'LOCALLY_HEALTHY' : 'STALE_UNKNOWN');
-    }
-    if (code === 'ROLLBACK_BLOCKED_STORE_INCOMPATIBLE') return 'MANUAL_RECOVERY';
-    if (hub.updatePhase === 'rolled_back') return 'ROLLED_BACK';
+    const proven = reportedOutcome(row, hub);
+    if (proven && proven !== 'CONFIRMED') return proven;
+    if (hub.updatePhase === 'active' && hub.activeReleaseVersion === row.releaseVersion) return fresh ? 'LOCALLY_HEALTHY' : 'STALE_UNKNOWN';
+  }
+  if (recorded) return recorded;
+  if (ended && activationUnresolved(row, hub) && !(mine && fresh)) return 'AWAITING_CONFIRMATION';
+  if (row.state === 'REVOKED') return 'REVOKED';
+  if (mine) {
     if (hub.updatePhase === 'failed') return 'FAILED';
     if (code.startsWith('DEFERRED_')) return fresh ? 'DEFERRED' : 'STALE_UNKNOWN';
     if (hub.updatePhase === 'staged') return fresh ? 'DOWNLOADED' : 'STALE_UNKNOWN';
-    if (['maintenance', 'activating', 'health_check'].includes(hub.updatePhase)) return fresh ? 'INSTALLING' : 'STALE_UNKNOWN';
-    if (['downloading', 'verifying'].includes(hub.updatePhase)) return fresh ? 'INSTALLING' : 'STALE_UNKNOWN';
+    if (['downloading', 'verifying', 'maintenance', 'activating', 'health_check'].includes(hub.updatePhase)) return fresh ? 'INSTALLING' : 'STALE_UNKNOWN';
   }
-  if (offer.state === 'PAUSED') return 'PAUSED';
-  if (offer.expiresAt.getTime() <= now.getTime()) return 'EXPIRED';
+  if (row.state === 'PAUSED' && !ended) return 'PAUSED';
+  if (ended) return 'EXPIRED';
   return 'OFFERED';
 }
 

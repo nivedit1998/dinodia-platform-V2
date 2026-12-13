@@ -47,6 +47,7 @@ export const stage1RouteInventory = [
   ['POST', '/api/company/hub-updates/waves', 'employee'],
   ['POST', '/api/company/hub-updates/waves/preview', 'employee'],
   ['POST', '/api/company/hub-updates/waves/action', 'employee'],
+  ['POST', '/api/company/hub-updates/waves/override', 'employee'],
   ['POST', '/api/company/analytics-activation', 'employee'],
   ['GET', '/api/cron/native-maintenance', 'cron'],
   ['POST', '/api/cron/native-operations', 'cron'],
