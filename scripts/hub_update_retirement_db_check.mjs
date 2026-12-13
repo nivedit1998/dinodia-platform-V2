@@ -1,0 +1,223 @@
+// Disposable loopback-only Postgres check for the OTA offer-retirement migration and the real offer,
+// wave and sync-ingestion code. It starts its own throw-away container and never reads any credential.
+//   usage (from the repository root, Docker running): node scripts/hub_update_retirement_db_check.mjs
+import { execFileSync, spawnSync } from 'node:child_process';
+import { randomBytes, generateKeyPairSync, sign, randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+
+const root = process.cwd();
+const require = createRequire(path.join(root, 'package.json'));
+const ts = require('typescript');
+const NEW_MIGRATION = '20261213010000_hub_update_offer_retirement';
+const name = `dinodia-ota-retire-${process.pid}`;
+const password = randomBytes(24).toString('hex');
+const env = Object.fromEntries(['PATH', 'TMPDIR', 'HOME', 'LANG'].filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
+const redact = (s) => String(s || '').replaceAll(password, '[redacted]');
+const step = (label, detail = '') => console.log(`✔ ${label}${detail ? ` — ${detail}` : ''}`);
+// Inside the repository so the throw-away Prisma config can resolve its imports; removed on exit.
+const scratch = fs.mkdtempSync(path.join(root, '.ota-db-check-'));
+let started = false; let db;
+
+const cache = new Map();
+function load(file) {
+  if (cache.has(file)) return cache.get(file);
+  const loaded = { exports: {} };
+  cache.set(file, loaded.exports);
+  new Function('require', 'module', 'exports', ts.transpileModule(fs.readFileSync(path.join(root, file), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+  }).outputText)((id) => {
+    if (id === '@/lib/stage1Auth' || id === './stage1Auth') return { Stage1AuthError: AuthError };
+    if (id.startsWith('@/') || id.startsWith('./') || id.startsWith('../')) {
+      const base = id.startsWith('@/') ? path.join('src', id.slice(2)) : path.join(path.dirname(file), id);
+      const found = [`${base}.ts`, `${base}.mjs`, base].find((candidate) => fs.existsSync(path.join(root, candidate)) && fs.statSync(path.join(root, candidate)).isFile());
+      if (!found) throw new Error(`cannot resolve ${id} from ${file}`);
+      return found.endsWith('.ts') ? load(found) : require(path.join(root, found));
+    }
+    return require(id);
+  }, module, loaded.exports);
+  cache.set(file, loaded.exports);
+  return loaded.exports;
+}
+class AuthError extends Error { constructor(status, code) { super(code); this.status = status; this.code = code; } }
+const psql = (sql) => execFileSync('docker', ['exec', '-i', name, 'psql', '-U', 'postgres', '-d', 'dinodia_ota', '-v', 'ON_ERROR_STOP=1', '-At', '-c', sql], { encoding: 'utf8' }).trim();
+
+try {
+  execFileSync('docker', ['run', '-d', '--name', name, '--memory=256m', '--cpus=1', '-e', 'POSTGRES_PASSWORD', '-e', 'POSTGRES_DB=dinodia_ota', '-p', '127.0.0.1::5432', 'postgres:16-alpine'],
+    { env: { ...env, POSTGRES_PASSWORD: password }, stdio: 'pipe' });
+  started = true;
+  let ready = false;
+  for (let i = 0; i < 80; i++) { if (spawnSync('docker', ['exec', name, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'dinodia_ota'], { stdio: 'ignore' }).status === 0) { ready = true; break; } await new Promise((r) => setTimeout(r, 250)); }
+  assert.ok(ready, 'disposable Postgres became ready');
+  const address = execFileSync('docker', ['port', name, '5432/tcp'], { encoding: 'utf8' }).trim().split('\n')[0];
+  assert.match(address, /^127\.0\.0\.1:\d+$/, 'loopback only');
+  const url = `postgresql://postgres:${password}@${address}/dinodia_ota`;
+  const prismaEnv = { ...env, DATABASE_URL: url, DIRECT_URL: url };
+  const prisma = (...args) => {
+    const result = spawnSync('npx', ['--no-install', 'prisma', ...args], { cwd: root, env: prismaEnv, encoding: 'utf8' });
+    return { status: result.status, out: redact(result.stdout + result.stderr) };
+  };
+
+  // ---- 1. the schema as Production has it today, with offers already in every awkward state ----------
+  const before = path.join(scratch, 'prisma');
+  fs.cpSync(path.join(root, 'prisma'), before, { recursive: true });
+  fs.rmSync(path.join(before, 'migrations', NEW_MIGRATION), { recursive: true });
+  const config = path.join(scratch, 'prisma.config.ts'); // the repository config pins its own migrations path
+  fs.writeFileSync(config, `import { defineConfig } from 'prisma/config';\nexport default defineConfig({ schema: 'prisma/schema.prisma', migrations: { path: 'prisma/migrations' }, engine: 'classic', datasource: { url: process.env.DATABASE_URL!, directUrl: process.env.DIRECT_URL! } });\n`);
+  let result = prisma('migrate', 'deploy', '--config', config);
+  assert.equal(result.status, 0, result.out);
+  step('current schema applied to disposable postgres:16-alpine (loopback, synthetic credentials)');
+
+  const fill = (table, overrides) => {
+    const cols = psql(`SELECT column_name || '|' || data_type || '|' || udt_name FROM information_schema.columns WHERE table_schema='public' AND table_name='${table}' AND is_nullable='NO' AND column_default IS NULL`).split('\n').filter(Boolean);
+    const values = {};
+    for (const line of cols) {
+      const [col, type, udt] = line.split('|');
+      if (col in overrides) continue;
+      if (type === 'uuid') values[col] = `'${randomUUID()}'`;
+      else if (/char|text/.test(type)) values[col] = `'fx-${col}-${randomBytes(4).toString('hex')}'`;
+      else if (/timestamp/.test(type)) values[col] = 'now()';
+      else if (/int|numeric|double|real/.test(type)) values[col] = '0';
+      else if (type === 'boolean') values[col] = 'false';
+      else if (/json/.test(type) || type === 'ARRAY') values[col] = `'{}'`;
+      else if (type === 'USER-DEFINED') values[col] = `(SELECT enumlabel::"${udt}" FROM pg_enum e JOIN pg_type t ON t.oid=e.enumtypid WHERE t.typname='${udt}' ORDER BY enumsortorder LIMIT 1)`;
+      else throw new Error(`no fixture value for ${table}.${col} (${type})`);
+    }
+    for (const [col, v] of Object.entries(overrides)) values[col] = v;
+    return psql(`SET session_replication_role = replica; INSERT INTO public."${table}" (${Object.keys(values).map((c) => `"${c}"`).join(',')}) VALUES (${Object.values(values).join(',')}) RETURNING id`).split('\n').find((l) => /^[0-9a-f-]{36}$/.test(l));
+  };
+  const serials = ['PI-EXPIRED', 'PI-CONFIRMED', 'PI-PAUSED', 'PI-UNRESOLVED', 'PI-FRESH', 'PI-RACE'];
+  const hubs = Object.fromEntries(serials.map((serial) => [serial, fill('HubInstallation', { homeId: `'${fill('Home', {})}'`, manufacturingIdentityId: `'${fill('HubManufacturingIdentity', { serialNumber: `'${serial}'` })}'`, serialNumberSnapshot: `'${serial}'`, state: `'ACTIVE'`, lifecycleStatus: `'ACTIVE'`, updaterTrustState: `'READY'`, activeReleaseVersion: `'2.0.3'` })]));
+  const RELEASE = 'native-v2-aaaaaaaaaaaaaaaaaaaaaaaa';
+  const oldRow = (serial, { state = 'OFFERED', attempt, expires = "now() + interval '1 day'", delivered = true }) => psql(`INSERT INTO public."HubUpdateOffer" ("hubInstallationId","releaseId","releaseVersion","attemptId","sequence","mode","state","envelope","manifestDigest","artifactSha256","expiresAt","createdByEmployeeId","offerCount","lastOfferedAt")
+    VALUES ('${hubs[serial]}','${RELEASE}','2.1.0','${attempt}',1,'ACTIVATE','${state}','{}','${'a'.repeat(64)}','${'b'.repeat(64)}',${expires},'${randomUUID()}',${delivered ? 1 : 0},${delivered ? "now() at time zone 'utc'" : 'NULL'}) RETURNING id`).split('\n')[0];
+  oldRow('PI-EXPIRED', { attempt: 'old-expired', expires: "(now() at time zone 'utc') - interval '1 hour'", delivered: false });
+  oldRow('PI-CONFIRMED', { attempt: 'old-confirmed' });
+  oldRow('PI-PAUSED', { attempt: 'old-paused', state: 'PAUSED', delivered: false });
+  oldRow('PI-UNRESOLVED', { attempt: 'old-unresolved', state: 'REVOKED' });
+  psql(`UPDATE public."HubInstallation" SET "updatePhase"='active', "updateReleaseId"='${RELEASE}', "updateAttemptId"='old-confirmed', "activeReleaseVersion"='2.1.0',
+    "updateStatusAt"=(now() at time zone 'utc') - interval '2 minutes', "lastSuccessfulSyncAt"=(now() at time zone 'utc') - interval '1 minute' WHERE id='${hubs['PI-CONFIRMED']}'`);
+  const snapshot = () => psql(`SELECT "attemptId","state","sequence","manifestDigest","offerCount","expiresAt" FROM public."HubUpdateOffer" ORDER BY "attemptId"`);
+  const oldSnapshot = snapshot();
+  step('seeded old rows', 'expired OFFERED, confirmed OFFERED, PAUSED, delivered-then-REVOKED (unresolved)');
+
+  // ---- 2. the additive migration on top of them ------------------------------------------------------
+  result = prisma('migrate', 'deploy');
+  assert.equal(result.status, 0, result.out);
+  assert.match(result.out, new RegExp(NEW_MIGRATION));
+  assert.equal(snapshot(), oldSnapshot, 'no existing row was rewritten');
+  assert.equal(psql(`SELECT count(*) FROM public."HubUpdateOffer" WHERE "outcome" IS NOT NULL OR "authorizedAt" IS NOT NULL`), '0');
+  result = prisma('migrate', 'diff', '--from-url', url, '--to-schema-datamodel', 'prisma/schema.prisma');
+  const drift = result.out.split(/\n(?=\[[*+-]\] )/).filter((section) => /HubUpdateOffer/.test(section)).join('\n').split('\n').map((l) => l.trim()).filter((l) => l && !/Changed the `HubUpdateOffer` table/.test(l));
+  assert.ok(drift.every((l) => /Altered column `id` \(default changed/.test(l)), `unexpected drift: ${drift.join(' | ')}`);
+  step('migration applied over old rows', 'rows unchanged; only the repository-wide id-default drift');
+  await assert.rejects(async () => psql(`UPDATE public."HubUpdateOffer" SET "state"='DONE' WHERE "attemptId"='old-paused'`));
+  await assert.rejects(async () => psql(`UPDATE public."HubUpdateOffer" SET "expansionOverrideAt"=now() WHERE "attemptId"='old-paused'`));
+  step('database checks reject an unknown state and a partial override');
+
+  // ---- 3. real code against the real database --------------------------------------------------------
+  const lifecycle = load('src/lib/hubUpdateLifecycle.ts');
+  const offers = load('src/lib/hubUpdateOffers.ts');
+  const waves = load('src/lib/hubUpdateWaves.ts');
+  const ingestion = load('src/lib/hubSyncIngestion.ts');
+  const { PrismaClient, Prisma } = require(path.join(root, 'src/generated/prisma'));
+  db = new PrismaClient({ datasourceUrl: url });
+  const keys = generateKeyPairSync('ed25519');
+  Object.assign(process.env, { DINODIA_NATIVE_OTA_OFFERS_ENABLED: 'true', DINODIA_OTA_ARTIFACT_HOSTS: 'hub-releases.example.invalid', DINODIA_OTA_MAX_TARGET_HUBS: '3',
+    DINODIA_OTA_RELEASE_PUBLIC_KEY: keys.publicKey.export({ type: 'spki', format: 'pem' }) });
+  const CXO = { id: randomUUID(), role: 'CXO' }; const OPS = { id: randomUUID(), role: 'SENIOR_OPERATIONS_MANAGER' };
+  const tx = (fn) => db.$transaction(fn, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  const iso = (ms) => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace('.000Z', 'Z');
+  const envelope = (targets, attemptId, sequence, releaseId = 'native-v2-bbbbbbbbbbbbbbbbbbbbbbbb') => {
+    const sha = 'e'.repeat(64); const now = Date.now();
+    const payload = { version: 2, releaseId, releaseVersion: '2.2.0', channel: 'stable', targetArch: 'aarch64', minimumApiVersion: 2, apiVersion: 2, minimumStoreSchemaVersion: 10, storeSchemaVersion: 10,
+      artifactUrl: `https://hub-releases.example.invalid/blobs/${sha}.tar.gz`, artifactSha256: sha, artifactSize: 9_000_000, signingKeyId: 'DINODIA-RELEASE-1', releasedAt: iso(now - 60_000), expiresAt: iso(now + 3600_000),
+      rollbackPolicy: 'restore-previous-release-keep-store', attemptId, sequence, sourceCommit: 'c'.repeat(40), targetHubSerials: targets, minimumPredecessorVersion: '2.0.3', maximumPredecessorVersion: '2.1.0',
+      storeWriteCompatibility: 'backward-compatible-writes', activation: { notBefore: iso(now - 60_000), jitterSeconds: 0, window: null } };
+    return { payload, signature: sign(null, Buffer.from(offers.canonicalJson(payload)), keys.privateKey).toString('base64url') };
+  };
+  const rowOf = (attemptId, serial) => db.hubUpdateOffer.findFirstOrThrow({ where: { attemptId, ...(serial ? { hubInstallationId: hubs[serial] } : {}) } });
+  const start = async (env) => { const preview = await waves.previewHubUpdateWave(db, env); return tx((t) => waves.startHubUpdateWave(t, CXO, env, preview.summary.manifestDigest)); };
+
+  await tx((t) => lifecycle.reconcileHubUpdateOffers(t, {}));
+  assert.deepEqual([(await rowOf('old-expired')).state, (await rowOf('old-confirmed')).state, (await rowOf('old-confirmed')).outcome, (await rowOf('old-paused')).state, (await rowOf('old-unresolved')).state],
+    ['EXPIRED', 'COMPLETED', 'CONFIRMED', 'PAUSED', 'REVOKED']);
+  step('old rows reconciled', 'expired → EXPIRED, confirmed → COMPLETED with evidence, paused and revoked unchanged');
+
+  const blockedPreview = await waves.previewHubUpdateWave(db, envelope(['PI-UNRESOLVED'], 'w-unresolved', 2));
+  assert.equal(blockedPreview.targets[0].reason, 'hub_activation_unresolved');
+  step('a delivered, stopped, unaccounted-for attempt blocks a new offer to that Hub');
+
+  // Two different waves started at the same moment for one Hub: exactly one wins.
+  const race = await Promise.allSettled([start(envelope(['PI-RACE'], 'race-a', 2)), start(envelope(['PI-RACE'], 'race-b', 3))]);
+  assert.equal(race.filter((r) => r.status === 'fulfilled').length, 1, race.map((r) => r.reason?.code || r.reason?.message || 'ok').join(' / '));
+  assert.equal(await db.hubUpdateOffer.count({ where: { hubInstallationId: hubs['PI-RACE'], state: 'OFFERED' } }), 1);
+  step('simultaneous starts', 'exactly one live offer');
+  const winner = await db.hubUpdateOffer.findFirstOrThrow({ where: { hubInstallationId: hubs['PI-RACE'], state: 'OFFERED' } });
+  await tx((t) => waves.transitionHubUpdateWave(t, OPS, winner.releaseId, winner.attemptId, 'revoke'));
+
+  // The authenticated sync path: real event ingestion, sync time, then retirement, in one transaction.
+  const fresh = envelope(['PI-FRESH'], 'fresh-1', 2);
+  await start(fresh);
+  assert.equal((await offers.selectOfferForHub(db, { id: hubs['PI-FRESH'] })).mode, 'activate');
+  assert.ok((await rowOf('fresh-1')).authorizedAt, 'lease issuance is recorded');
+  const sync = (revision, payload) => tx(async (t) => {
+    const now = new Date();
+    await ingestion.applyHubSyncEvent(t, { event: { type: 'update.status', payload: { revision, trustState: 'ready', releaseId: payload.releaseId ?? fresh.payload.releaseId, attemptId: 'fresh-1', busy: false,
+      updatedAt: new Date(now.getTime() - 1000).toISOString(), ...payload } }, homeId: 'unused', hubInstallationId: hubs['PI-FRESH'], streamId: 'stream', identityGeneration: 1, now, suppressedEventIds: new Set() });
+    await t.hubInstallation.update({ where: { id: hubs['PI-FRESH'] }, data: { lastSuccessfulSyncAt: now }, select: { id: true } });
+    await lifecycle.reconcileHubUpdateOffers(t, { hubInstallationIds: [hubs['PI-FRESH']] }, now);
+  });
+  await sync(1, { phase: 'health_check', activeReleaseVersion: '2.0.3', resultCode: null, busy: true });
+  assert.equal((await rowOf('fresh-1')).state, 'OFFERED');
+  await sync(2, { phase: 'active', activeReleaseVersion: '2.2.0', resultCode: 'ACTIVATED' });
+  const confirmed = await rowOf('fresh-1');
+  assert.deepEqual([confirmed.state, confirmed.outcome, confirmed.outcomeEvidence.activeReleaseVersion], ['COMPLETED', 'CONFIRMED', '2.2.0']);
+  assert.equal(await offers.selectOfferForHub(db, { id: hubs['PI-FRESH'] }), null);
+  step('sync ingestion retires the offer atomically with its evidence');
+
+  // Expiry racing lease issuance, and retirement racing pause/stop.
+  await start(envelope(['PI-CONFIRMED'], 'expiring', 2));
+  await db.hubUpdateOffer.updateMany({ where: { attemptId: 'expiring' }, data: { expiresAt: new Date(Date.now() + 700) } });
+  await db.hubInstallation.update({ where: { id: hubs['PI-CONFIRMED'] }, data: { updatePhase: 'idle' }, select: { id: true } });
+  await new Promise((r) => setTimeout(r, 900));
+  const [lease] = await Promise.all([offers.selectOfferForHub(db, { id: hubs['PI-CONFIRMED'] }), tx((t) => lifecycle.reconcileHubUpdateOffers(t, {})).catch(() => null)]);
+  assert.equal(lease, null, 'no lease at or after expiry');
+  assert.equal((await rowOf('expiring')).state, 'EXPIRED');
+  step('expiry racing lease issuance', 'no lease; row EXPIRED');
+
+  await start(envelope(['PI-CONFIRMED'], 'contended', 3));
+  const contested = await rowOf('contended');
+  const outcomes = await Promise.allSettled([
+    tx((t) => waves.transitionHubUpdateWave(t, OPS, contested.releaseId, 'contended', 'revoke')),
+    tx((t) => waves.transitionHubUpdateWave(t, OPS, contested.releaseId, 'contended', 'pause')),
+    db.hubUpdateOffer.updateMany({ where: { id: contested.id, state: 'OFFERED' }, data: { state: 'EXPIRED' } }),
+  ]);
+  const finalState = (await rowOf('contended')).state;
+  assert.ok(['REVOKED', 'PAUSED', 'EXPIRED'].includes(finalState), finalState);
+  assert.equal(await db.hubUpdateOffer.count({ where: { hubInstallationId: hubs['PI-CONFIRMED'], state: 'OFFERED' } }), 0);
+  step('pause, stop and retirement racing', `one writer wins (${finalState}); ${outcomes.filter((o) => o.status === 'rejected').length} rejected and retryable`);
+
+  // Stop cannot clear a failed gate; the override can, and is audited.
+  await start(envelope(['PI-PAUSED'], 'gate-probe', 2, 'native-v2-dddddddddddddddddddddddd')).catch(() => null);
+  const paused = await rowOf('old-paused');
+  await tx((t) => waves.transitionHubUpdateWave(t, OPS, RELEASE, paused.attemptId, 'revoke'));
+  const gated = envelope(['PI-EXPIRED'], 'expand', 2, RELEASE);
+  let preview = await waves.previewHubUpdateWave(db, gated);
+  assert.equal(preview.canStart, false, 'the stopped, delivered, unproven attempt still gates the release');
+  await assert.rejects(() => tx((t) => waves.overrideHubUpdateExpansion(t, OPS, RELEASE, 'old-unresolved', 'bench hub was re-imaged')), /employee_role_denied/);
+  await tx((t) => waves.overrideHubUpdateExpansion(t, CXO, RELEASE, 'old-unresolved', 'bench hub was re-imaged'));
+  preview = await waves.previewHubUpdateWave(db, gated);
+  assert.equal(preview.canStart, true, JSON.stringify(preview));
+  assert.equal(await db.auditEvent.count({ where: { action: 'hub_update_expansion_override' } }), 1);
+  step('Stop cannot clear the gate; an audited CXO override can');
+
+  await waves.listHubUpdateRollouts(db);
+  console.log('HUB UPDATE RETIREMENT DB CHECK PASSED');
+} finally {
+  await db?.$disconnect().catch(() => {});
+  if (started) spawnSync('docker', ['rm', '-f', '-v', name], { stdio: 'ignore' });
+  fs.rmSync(scratch, { recursive: true, force: true });
+}
