@@ -85,8 +85,12 @@ const STATE_NOTE: Partial<Record<Wave["state"], string>> = {
   COMPLETED: "Every Hub installed this release and confirmed it. Nothing more is offered.",
   EXPIRED: "The signed offer ran out, so nothing more is offered. Sign a new wave to try again.",
   STOPPED: "Stopped by Dinodia. Nothing more is offered. Sign a new wave to try again.",
-  AWAITING_CONFIRMATION: "A Hub was already approved to install and has not reported the result. No new update can start for it until it does.",
+  AWAITING_CONFIRMATION: "A Hub was sent an install approval and has not reported the result. It may be installing, so no new update can start for it until it does.",
 };
+
+// What Pause and Stop cannot do. The limits are the Hub updater's: an approval must be acted on within
+// 20 seconds; the signed expiry, install window and 10-minute bound apply up to the switch, not after it.
+const CANNOT_INTERRUPT = "This does not call back an approval a Hub received in the last 20 seconds, or interrupt a Hub that has started installing: its app can be offline for several minutes. Before switching to the new version it gives up if the signed offer expires, the install window closes or preparation takes more than 10 minutes. After switching, its health checks and any rollback run to the end, even past the window.";
 
 type PendingAction = { releaseId: string; waveId: string; action: "pause" | "resume" | "revoke" };
 
@@ -186,15 +190,15 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
     if (!response.ok) { if (!response.reauthDeclined) setResult({ tone: "danger", text: otaMessage(response.message) }); return; }
     const verb = done.action === "pause" ? "paused" : done.action === "resume" ? "resumed" : "stopped";
     const admitted = response.body.admitted ?? 0;
-    const text = `Wave ${done.waveId} ${verb} (${response.body.changed} Hub offer${response.body.changed === 1 ? "" : "s"} changed).${admitted > 0 ? ` ${admitted} Hub${admitted === 1 ? " was" : "s were"} already approved to install and may still be doing so. Watch the progress below.` : ""}`;
+    const text = `Wave ${done.waveId} ${verb} (${response.body.changed} Hub offer${response.body.changed === 1 ? "" : "s"} changed).${admitted > 0 ? ` ${admitted} Hub${admitted === 1 ? " was" : "s were"} sent an install approval and ${admitted === 1 ? "has" : "have"} not reported the result, so ${admitted === 1 ? "it" : "they"} may still be installing. Watch the progress below.` : ""}`;
     setResult({ tone: admitted > 0 ? "warning" : "success", text }); announce(text); setReload((n) => n + 1);
   }
 
   const confirmRequest: ConfirmRequest | null = pending ? {
     title: pending.action === "revoke" ? "Stop this wave?" : pending.action === "pause" ? "Pause this wave?" : "Resume this wave?",
     body: pending.action === "revoke"
-      ? <>No new install approval is given for this wave. A Hub that was already approved (within about the last 20 seconds) or is already installing cannot be interrupted: its app is offline for a few minutes while it finishes or rolls back. Stopping cannot be undone; a new signed wave is needed to try again.</>
-      : pending.action === "pause" ? <>Hubs in wave <strong>{pending.waveId}</strong> are given no new install approval. A Hub already approved or already installing cannot be interrupted and finishes or rolls back on its own. {isCxo ? "You can resume it" : "The CXO can resume it"} while the signed offer is still valid.</>
+      ? <>No Hub is sent another install approval for this wave. {CANNOT_INTERRUPT} Stopping cannot be undone; a new signed wave is needed to try again.</>
+      : pending.action === "pause" ? <>Hubs in wave <strong>{pending.waveId}</strong> are sent no further install approval. {CANNOT_INTERRUPT} {isCxo ? "You can resume it" : "The CXO can resume it"} while the signed offer is still valid.</>
         : <>Hubs in wave <strong>{pending.waveId}</strong> will receive the offer again and install inside the signed window.</>,
     confirmLabel: pending.action === "revoke" ? "Stop wave" : pending.action === "pause" ? "Pause wave" : "Resume wave",
     destructive: pending.action === "revoke",
