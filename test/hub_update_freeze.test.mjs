@@ -21,7 +21,7 @@ test('the rollback build keeps signed updates off even when the deployment flag 
 });
 
 test('the rollback build stays ready once the retirement migration has been applied', () => {
-  const foundation = load('src/lib/foundation.ts', { './runtimeTarget.mjs': { runtimeTargetIsValid: () => true } });
+  const foundation = load('src/lib/foundation.ts', { './runtimeTarget.mjs': { runtimeTargetIsValid: () => true }, './buildIdentity.mjs': { safeBuildId: () => null } });
   const names = ['20261213010000_hub_update_offer_retirement', '20261122010000_hub_update_offers'];
   assert.equal(foundation.COMPATIBLE_ADDITIVE_MIGRATIONS[names[0]], '775790ad06051e14af95d30c5c32bc524c0c34a95cf323683d8d391256db0cb0');
   const applied = names.map((migration_name) => ({ migration_name, checksum: foundation.COMPATIBLE_ADDITIVE_MIGRATIONS[migration_name] }));
