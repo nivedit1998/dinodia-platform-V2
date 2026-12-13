@@ -98,7 +98,7 @@ test('real PostgreSQL preserves unexpired nonces, recent/active cron logs and re
   const url = new URL(process.env.DINODIA_RETENTION_TEST_DATABASE_URL);
   assert.equal(url.hostname, '127.0.0.1');
   assert.equal(url.pathname, '/dinodia_retention_test');
-  const { PrismaClient } = require('@prisma/client');
+  const { PrismaClient } = require('../src/generated/prisma');
   const db = new PrismaClient({ datasourceUrl: url.href });
   try {
     await db.$executeRawUnsafe('CREATE TABLE "ReplayNonce" (id uuid PRIMARY KEY, "expiresAt" timestamptz NOT NULL)');
