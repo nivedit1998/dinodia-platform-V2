@@ -35,3 +35,8 @@ test('an incident notice from before a radio was registered again is ignored ins
   const ingestion = fs.readFileSync('src/lib/hubSyncIngestion.ts', 'utf8');
   assert.match(ingestion, /occurredAt < device\.installedAt\.getTime\(\)\) return;\n      deviceId = device\.id;/);
 });
+
+test('retry acknowledgement binds the signed Matter protocol to the stored session protocol', () => {
+  const branch = source.slice(source.indexOf("if (state === 'ADVERTISING' && row.state === 'ADVERTISING'"));
+  assert.match(branch.slice(0, branch.indexOf('return NextResponse.json')), /protocol === 'MATTER_THREAD' && row\.protocol === protocol/);
+});
