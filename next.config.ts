@@ -67,6 +67,14 @@ const nextConfig: NextConfig = {
         headers,
       },
       {
+        source: '/app/qr',
+        headers: [
+          { key: 'Cache-Control', value: 'no-store' },
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
+        ],
+      },
+      {
         // The Alexa sign-in document sets its own, stricter Content-Security-Policy in the route (script nonce, and the
         // Alexa return addresses in form-action so the hand-back to Alexa is not blocked). It must be the only CSP on that
         // response, so it gets every other security header but not the site-wide CSP.

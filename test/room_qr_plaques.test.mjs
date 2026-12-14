@@ -88,3 +88,27 @@ test('company HTTP errors expose a bounded service-unavailable response for miss
   assert.equal(result.status,503);
   const body=await result.text();assert.ok(body.includes('temporarily unavailable'));assert.ok(!body.includes('PLATFORM_ENCRYPTION_KEY'));
 });
+
+test('customer QR links preserve existing room and Home codes in the URL fragment', () => {
+  const { customerQrLink, readCustomerQrFragment } = load('customerQrLinks');
+  for (const reference of ['dno_room_' + 'r'.repeat(43), 'dno_home_' + 'h'.repeat(43), 'DNO-HOME-' + 'H'.repeat(43)]) {
+    const url = new URL(customerQrLink(reference));
+    assert.equal(url.origin, 'https://dinodia-platform-v2.vercel.app');
+    assert.equal(url.pathname, '/app/qr');
+    assert.equal(url.search, '');
+    assert.equal(readCustomerQrFragment(url.hash), reference);
+  }
+  assert.throws(() => customerQrLink('DNO-SETUP-123'));
+  assert.throws(() => customerQrLink('dno_room_' + 'r'.repeat(43) + '\n'));
+  assert.equal(readCustomerQrFragment('#code=dno_room_short'), null);
+  assert.equal(readCustomerQrFragment('#code=' + 'dno_room_' + 'x'.repeat(43) + '&extra=value'), null);
+});
+
+test('QR download buttons accept Apple distribution links only', () => {
+  const { customerAppDownloadLink } = load('customerQrLinks');
+  assert.equal(customerAppDownloadLink('https://testflight.apple.com/join/Ab123'), 'https://testflight.apple.com/join/Ab123');
+  assert.equal(customerAppDownloadLink('https://apps.apple.com/gb/app/id6824934386'), 'https://apps.apple.com/gb/app/id6824934386');
+  for (const value of [undefined, 'https://testflight.apple.com.evil.example/join/Ab123', 'https://testflight.apple.com/join/Ab123?extra=1', 'javascript:alert(1)', 'https://apps.apple.com/gb/app/id6757832245']) {
+    assert.equal(customerAppDownloadLink(value), null);
+  }
+});

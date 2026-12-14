@@ -1,5 +1,6 @@
 "use client";
 
+import { customerQrLink } from "@/lib/customerQrLinks";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import Image from "next/image";
@@ -72,7 +73,7 @@ export default function ClaimRecoveryPage() {
     if (typeof reference !== "string" || !/^DNO-HOME-[A-Za-z0-9_-]{32,}$/.test(reference)) {
       setBusy(null); setMessage({ tone: "warning", text: "The replacement was issued but the server reply was not a valid QR. Check eligibility again before any further action." }); return;
     }
-    const dataUrl = await QRCode.toDataURL(reference, { errorCorrectionLevel: "H", margin: 2, width: 300 });
+    const dataUrl = await QRCode.toDataURL(customerQrLink(reference), { errorCorrectionLevel: "H", margin: 2, width: 300 });
     setBusy(null); setPreview(null); setConfirmed(false);
     if (document.visibilityState !== "visible") { setMessage({ tone: "warning", text: "The replacement was issued, but the page was in the background so its QR was cleared. Check eligibility again before any further action." }); return; }
     setClaimQr(dataUrl);

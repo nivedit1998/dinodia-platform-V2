@@ -1,5 +1,6 @@
 "use client";
 
+import { customerQrLink } from "@/lib/customerQrLinks";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import Image from "next/image";
@@ -68,7 +69,7 @@ function Provision() {
     const body = result.body;
     setPairingCode("");
     if (typeof body.homeClaimPresentation === "string") {
-      const dataUrl = await QRCode.toDataURL(body.homeClaimPresentation, { errorCorrectionLevel: "H", margin: 2, width: 280 });
+      const dataUrl = await QRCode.toDataURL(customerQrLink(body.homeClaimPresentation), { errorCorrectionLevel: "H", margin: 2, width: 280 });
       if (document.visibilityState !== "visible") {
         setOutcome({ tone: "warning", title: "Approved, but the Home QR was not shown", text: "The page left the foreground before the QR could be displayed. Use Claim QR recovery to issue a new label; do not repeat pairing." });
       } else {

@@ -1,3 +1,4 @@
+import { customerQrLink } from "./customerQrLinks";
 import { NextResponse } from 'next/server';
 import QRCode from 'qrcode';
 import { requireCustomerSelectedHome } from './customerSelectedHome';
@@ -52,7 +53,7 @@ export async function roomPlaqueHttp(request:Request,params:Record<string,string
         case 'print': {
           exact(input!,['expectedRevision']);const bundle=await roomTransaction(tx=>printRoomPlaqueOrder(tx,actor,params.requestId,revision(input!.expectedRevision)));
           const plaques=await Promise.all(bundle.plaques.map(async plaque=>({areaId:plaque.areaId,roomLabel:plaque.roomLabel,roomLabelSnapshot:plaque.roomLabelSnapshot,generation:plaque.generation,
-            image:await QRCode.toDataURL(plaque.reference,{errorCorrectionLevel:'H',margin:4,scale:8})})));
+            image:await QRCode.toDataURL(customerQrLink(plaque.reference),{errorCorrectionLevel:'H',margin:4,scale:8})})));
           result={schemaVersion:bundle.schemaVersion,contractVersion:1,requestReference:bundle.requestReference,plaques};break;
         }
         default:throw new Stage1AuthError(403,'SCOPE_DENIED');
