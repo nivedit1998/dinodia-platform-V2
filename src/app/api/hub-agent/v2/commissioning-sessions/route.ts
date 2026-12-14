@@ -252,6 +252,12 @@ export async function POST(request: Request) {
           || Object.hasOwn(body, 'operationKind') && body.operationKind !== ownerOperationKind
           || registerExisting && !Object.hasOwn(body, 'operationKind')
           || registerExisting && (body.targetOsDeviceId !== owner.targetOsDeviceId || body.targetIdentityHash !== owner.targetIdentityHash)) fail(400, 'commissioning_transition_invalid', 'The commissioning state change is invalid');
+        if (state === 'ADVERTISING' && row.state === 'ADVERTISING' && protocol === 'MATTER_THREAD' && !registerExisting
+          && !row.closedAt && row.expiresAt > new Date() && !optional.some((key) => Object.hasOwn(body, key))
+          && (row.revision === body.expectedRevision || row.revision === Number(body.expectedRevision) + 1)) {
+          assertCommissioningProtocolEnabled(hub, protocol, isStaff, 'PAIR_NEW');
+          return NextResponse.json({ ok: true, sessionId: row.id, revision: row.revision, state }, { headers: { 'Cache-Control': 'no-store' } });
+        }
         if (state === 'READY' && row.state === 'READY' && row.revision === Number(body.expectedRevision) + 1
           && row.requestedAreaId === body.selectedAreaId && row.selectedCandidateRef === body.candidateRef && row.selectedOsDeviceId === body.osDeviceId
           && row.customerLabel === body.customerLabel && row.catalogueStatus === body.catalogueStatus && row.catalogueRevision === body.catalogueRevision

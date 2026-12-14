@@ -255,7 +255,8 @@ function WorkCard({ work, privileged, highlighted, reload, setNotice }: { work: 
     if (!work.hubInstallationId || !work.homeId) return <LinkButton variant="primary" href={`/installer/provision?workflowId=${encodeURIComponent(work.id)}`}>Provision this hub</LinkButton>;
     if (canRetryLocally) return <Button variant="primary" loading={busy === "retry"} loadingLabel="Opening…" onClick={() => void open("local", true, "retry")}>Retry remote-access recovery</Button>;
     if (!hub?.secureVerified && !hub?.localUrl) return <Button variant="primary" loading={busy === "reserve"} loadingLabel="Reserving…" onClick={() => void reserve()}>Reserve secure endpoint</Button>;
-    if (hub?.secureVerified) return <Button variant="primary" loading={busy === "secure"} loadingLabel="Opening…" onClick={() => void open("secure", isPermanent, "secure")}>{isPermanent ? "Open full Home dashboard" : "Open Dinodia OS"}</Button>;
+    if (hub?.secureVerified && isPermanent) return <Button variant="primary" loading={busy === "secure-install"} loadingLabel="Opening…" onClick={() => void open("secure", false, "secure-install")}>Open secure device installation</Button>;
+    if (hub?.secureVerified) return <Button variant="primary" loading={busy === "secure"} loadingLabel="Opening…" onClick={() => void open("secure", isPermanent, "secure")}>Open Dinodia OS</Button>;
     return <Button variant="primary" loading={busy === "local"} loadingLabel="Opening…" onClick={() => void open("local", isPermanent, "local")}>{isPermanent ? "Open full Home dashboard (Home network)" : "Open Dinodia OS (Home network)"}</Button>;
   })();
 
@@ -272,12 +273,17 @@ function WorkCard({ work, privileged, highlighted, reload, setNotice }: { work: 
     {remote && remote.state !== "READY" && REMOTE_TEXT[remote.state] && <p className="dn-sub">{REMOTE_TEXT[remote.state]}{remote.reportedAt ? ` Reported ${formatDateTime(remote.reportedAt)}.` : ""}</p>}
     <div className="dn-row" style={{ marginTop: 14 }}>
       {primary}
-      {work.homeId && hub?.secureVerified && isPermanent && <Button loading={busy === "secure-install"} loadingLabel="Opening…" onClick={() => void open("secure", false, "secure-install")}>Open device installation</Button>}
+      {work.homeId && hub?.secureVerified && isPermanent && (canRetryLocally
+        ? <Button loading={busy === "secure-install"} loadingLabel="Opening…" onClick={() => void open("secure", false, "secure-install")}>Open secure device installation</Button>
+        : <Button loading={busy === "secure"} loadingLabel="Opening…" onClick={() => void open("secure", true, "secure")}>Open full Home dashboard</Button>)}
       {work.homeId && hub?.localUrl && hub?.secureVerified && <Button loading={busy === "local"} loadingLabel="Opening…" onClick={() => void open("local", isPermanent, "local")}>Open on Home network</Button>}
       {work.homeId && hub?.secureVerified === false && work.hubInstallationId && hub?.localUrl && <Button loading={busy === "reserve"} loadingLabel="Reserving…" onClick={() => void reserve()}>Reserve secure endpoint</Button>}
       {work.hubInstallationId && work.homeId && <LinkButton href={`/installer/home-support?homeId=${encodeURIComponent(work.homeId)}`}>Support access</LinkButton>}
       {work.hubInstallationId && work.homeId && hub?.localState === "STALE" && <span className="dn-hint">Home-network access needs a fresh check-in from the hub while it is on the same network.</span>}
     </div>
+    {isPermanent && work.homeId && <p className="dn-hint">{hub?.secureVerified
+      ? "To add a Matter device, open secure device installation and have its setup QR code ready."
+      : "Matter QR setup is available once the Hub’s secure connection is verified."}</p>}
     {work.homeId && work.hubInstallationId && <details style={{ marginTop: 16 }} onToggle={(event) => { if ((event.currentTarget as HTMLDetailsElement).open && !health && !busy) void refreshHealth(true); }}>
       <summary style={{ cursor: "pointer", fontWeight: 600, minHeight: 44, display: "flex", alignItems: "center" }}>Hub health and credentials</summary>
       <div className="dn-stack" style={{ marginTop: 12 }}>
