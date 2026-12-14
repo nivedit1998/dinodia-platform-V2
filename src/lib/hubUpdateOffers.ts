@@ -179,9 +179,6 @@ export async function selectOfferForHub(db: Db, hub: { id: string }, now = new D
   // Once the Hub reports this exact release active there is nothing left to offer: stop the
   // per-poll bandwidth and the bounded offer-bookkeeping writes.
   if (trust.updatePhase === 'active' && trust.activeReleaseVersion === offer.releaseVersion && reportMatches(offer, trust)) return null;
-  if (!offer.lastOfferedAt || now.getTime() - offer.lastOfferedAt.getTime() >= OTA_OFFER_WRITE_INTERVAL_MS) {
-    await db.hubUpdateOffer.update({ where: { id: offer.id }, data: { lastOfferedAt: now, offerCount: { increment: 1 }, ...(offer.firstOfferedAt ? {} : { firstOfferedAt: now }) } });
-  }
   // This conditional step is the issuance point: a stop or retirement that committed first wins. A lease
   // already issued cannot be recalled, so its time is recorded for the unresolved-activation rule.
   if (offer.mode === 'ACTIVATE') {
@@ -191,6 +188,11 @@ export async function selectOfferForHub(db: Db, hub: { id: string }, now = new D
       ? Boolean(await db.hubUpdateOffer.findFirst({ where: open }))
       : (await db.hubUpdateOffer.updateMany({ where: open, data: { authorizedAt: now } })).count === 1;
     if (!issued) return null;
+  }
+  // Delivery is recorded only for an offer that really goes out: a poll that lost to Pause or Stop must not
+  // leave a row that looks delivered, because that would hold the Hub as possibly installing.
+  if (!offer.lastOfferedAt || now.getTime() - offer.lastOfferedAt.getTime() >= OTA_OFFER_WRITE_INTERVAL_MS) {
+    await db.hubUpdateOffer.update({ where: { id: offer.id }, data: { lastOfferedAt: now, offerCount: { increment: 1 }, ...(offer.firstOfferedAt ? {} : { firstOfferedAt: now }) } });
   }
   return { offerId: offer.id, mode: offer.mode === 'ACTIVATE' ? 'activate' : 'stage', envelope: offer.envelope, activationLeaseMs: offer.mode === 'ACTIVATE' ? Math.min(20_000, offer.expiresAt.getTime() - now.getTime()) : null };
 }

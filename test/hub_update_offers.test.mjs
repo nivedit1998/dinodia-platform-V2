@@ -158,6 +158,19 @@ test('the single-offer path cannot start or resume an activation', async () => {
   });
 });
 
+test('a poll that loses to Pause before the lease is issued records no delivery', async () => {
+  await withEnv(ON, async () => {
+    const db = fakeDb();
+    await activating(db);
+    const issue = db.hubUpdateOffer.updateMany;
+    db.hubUpdateOffer.updateMany = async (args) => { db.rows[0].state = 'PAUSED'; return issue(args); };
+    assert.equal(await lib.selectOfferForHub(db, HUB, NOW), null);
+    assert.equal(db.rows[0].authorizedAt ?? null, null);
+    assert.equal(db.rows[0].lastOfferedAt ?? null, null, 'nothing that would read as delivered');
+    assert.equal(db.rows[0].offerCount ?? 0, 0);
+  });
+});
+
 test('pause, resume and revoke follow a closed state machine and are audited', async () => {
   await withEnv(ON, async () => {
     const db = fakeDb();
