@@ -1593,6 +1593,36 @@ paths:
               schema: { $ref: "./contract.json#/$defs/customerPendingRelationshipsProjection" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v2/me/account:
+    get:
+      summary: "Preview what deleting the authenticated customer's account would involve"
+      operationId: getAccountDeletionPreview
+      tags: [Account]
+      security: [{ CustomerSessionCookie: [] }, { MobileAccessBearer: [] }]
+      responses:
+        "200": { description: "Homes owned and shared, pending items and whether deletion can proceed." }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    delete:
+      summary: "Delete the authenticated customer's account and its access to every Home"
+      operationId: deleteCustomerAccount
+      tags: [Account]
+      security: [{ CustomerSessionCookie: [] }, { MobileAccessBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password, sharedMembershipIds]
+              properties:
+                password: { type: string, maxLength: 1024 }
+                sharedMembershipIds: { type: array, maxItems: 200, items: { type: string, format: uuid } }
+      responses:
+        "200": { description: "Account deleted; every session for it is ended." }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { description: "Password was not correct." }
+        "409": { description: "A Home must be handed over or removed first, or the list shown to the customer has changed." }
   /api/v2/me/profile:
     get:
       summary: "Read the authenticated customer's account profile"

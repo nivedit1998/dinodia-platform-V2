@@ -151,6 +151,8 @@ export const stage1RouteInventory = [
   ['GET', '/api/v2/homes/:homeId/tenant/access', 'customer'],
   ['DELETE', '/api/v2/homes/:homeId/tenant/access', 'customer'],
   ['PUT', '/api/v2/homes/:homeId/preferences', 'customer'],
+  ['GET', '/api/v2/me/account', 'customer'],
+  ['DELETE', '/api/v2/me/account', 'customer'],
   ['GET', '/api/v2/me/profile', 'customer'],
   ['PATCH', '/api/v2/me/profile', 'customer'],
   ['GET', '/api/v2/me/avatar', 'customer'],
