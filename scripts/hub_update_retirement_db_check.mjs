@@ -342,12 +342,12 @@ try {
   };
   const singleCreate = async (serial, env, mode = 'ACTIVATE') => (await call(single.POST, { hubInstallationId: hubs[serial], mode, envelope: env })).slice(0, 2);
   const R1 = 'native-v2-111111111111111111111111';
-  const lease = (serial) => offers.selectOfferForHub(db, { id: hubs[serial] });
+  const poll = (serial) => offers.selectOfferForHub(db, { id: hubs[serial] });
 
   // An unconfirmed first wave: the Hub was admitted and then went quiet.
   assert.deepEqual(await startWave(envelope(['PI-ROUTE-A'], 'r-a', 30, R1)), [201, null]);
   await db.hubInstallation.updateMany({ where: { id: { in: [hubs['PI-ROUTE-A'], hubs['PI-ROUTE-B'], hubs['PI-ROUTE-C'], hubs['PI-ROUTE-D']] } }, data: { updaterTrustState: 'READY', updatePhase: 'idle' } });
-  assert.equal((await lease('PI-ROUTE-A')).mode, 'activate');
+  assert.equal((await poll('PI-ROUTE-A')).mode, 'activate');
   assert.deepEqual((await call(waveAction.POST, { releaseId: R1, waveId: 'r-a', action: 'revoke' }, { as: OPS })).slice(0, 2), [200, null]);
 
   // A second signed manifest for the same unproven release, one target, by either route.
@@ -374,7 +374,7 @@ try {
   // A failed first wave of another release.
   const R2 = 'native-v2-222222222222222222222222';
   assert.deepEqual(await startWave(envelope(['PI-ROUTE-C'], 'f-c', 40, R2)), [201, null]);
-  assert.equal((await lease('PI-ROUTE-C')).mode, 'activate');
+  assert.equal((await poll('PI-ROUTE-C')).mode, 'activate');
   await report('PI-ROUTE-C', { releaseId: R2, attemptId: 'f-c', phase: 'rolled_back', resultCode: 'ROLLED_BACK' });
   assert.deepEqual(await startWave(envelope(['PI-ROUTE-D'], 'f-d', 41, R2)), [409, 'hub_update_wave_blocked_by_failure']);
   assert.deepEqual(await singleCreate('PI-ROUTE-D', envelope(['PI-ROUTE-D'], 'f-d-single', 41, R2)), [409, 'hub_update_activation_requires_wave']);
@@ -387,7 +387,7 @@ try {
       envelope: env, manifestDigest: 'a'.repeat(64), artifactSha256: 'e'.repeat(64), expiresAt: new Date(Date.now() + 3600_000), createdByEmployeeId: CXO.id } });
   };
   const old = await legacy('PI-ROUTE-D', 'legacy-d', 41, 'OFFERED');
-  assert.equal(await lease('PI-ROUTE-D'), null, 'delivery is withheld');
+  assert.equal(await poll('PI-ROUTE-D'), null, 'delivery is withheld');
   const singleStep = (action, id) => call(singleAction.POST, { action }, { params: { offerId: id } }).then((r) => r.slice(0, 2));
   assert.deepEqual(await singleStep('pause', old.id), [200, null]);
   assert.deepEqual(await singleStep('resume', old.id), [409, 'hub_update_activation_requires_wave']);
@@ -395,7 +395,7 @@ try {
   assert.deepEqual(await singleStep('revoke', old.id), [200, null]);
   step('a pre-existing single offer', 'not delivered, not resumable by either route while the release is unproven; pause and stop still work');
   assert.deepEqual(await singleCreate('PI-ROUTE-B', envelope(['PI-ROUTE-B'], 'stage-only', 50, 'native-v2-333333333333333333333333'), 'STAGE'), [201, null]);
-  assert.equal((await lease('PI-ROUTE-B')).activationLeaseMs, null);
+  assert.equal((await poll('PI-ROUTE-B')).activationLeaseMs, null);
   step('the single-offer route still stages, without any activation lease');
 
   await waves.listHubUpdateRollouts(db);
