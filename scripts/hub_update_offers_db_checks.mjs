@@ -49,7 +49,8 @@ try {
   const { hub, home, serial } = await createHub('ota-db');
   const other = await createHub('ota-db-other');
 
-  const created = await prisma.$transaction((tx) => lib.createHubUpdateOffer(tx, actor, { hubInstallationId: hub.id, mode: 'ACTIVATE', envelope: envelope(serial, { releasedAt: new Date(Date.now() - 60_000).toISOString().replace(/\.\d+Z$/, 'Z') }) }));
+  await rejects('single-offer activation', () => prisma.$transaction((tx) => lib.createHubUpdateOffer(tx, actor, { hubInstallationId: hub.id, mode: 'ACTIVATE', envelope: envelope(serial) })), /hub_update_activation_requires_wave/);
+  const created = await prisma.$transaction((tx) => lib.createHubUpdateOffer(tx, actor, { hubInstallationId: hub.id, mode: 'STAGE', envelope: envelope(serial, { releasedAt: new Date(Date.now() - 60_000).toISOString().replace(/\.\d+Z$/, 'Z') }) }));
   assert.equal(created.idempotent, false);
   const row = await prisma.hubUpdateOffer.findUniqueOrThrow({ where: { id: created.offer.id } });
   assert.equal(row.state, 'OFFERED'); assert.equal(row.sequence, 1);
@@ -62,7 +63,7 @@ try {
   assert.equal(await lib.selectOfferForHub(prisma, { id: hub.id }), null);
   await prisma.hubInstallation.update({ where: { id: hub.id }, data: { updaterTrustState: 'READY' } });
   const offered = await lib.selectOfferForHub(prisma, { id: hub.id });
-  assert.equal(offered.mode, 'activate'); assert.equal(offered.offerId, row.id);
+  assert.equal(offered.mode, 'stage'); assert.equal(offered.offerId, row.id);
   assert.equal(await lib.selectOfferForHub(prisma, { id: other.hub.id }), null, 'another Hub never sees it');
   const afterFirst = await prisma.hubUpdateOffer.findUniqueOrThrow({ where: { id: row.id } });
   assert.equal(afterFirst.offerCount, 1);

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { Stage1AuthError } from '@/lib/stage1Auth';
-import { activationUnresolved, HUB_EVIDENCE_SELECT, OTA_AUTHORIZED_WRITE_INTERVAL_MS, reconcileHubUpdateOffers, reportedOutcome, reportMatches } from '@/lib/hubUpdateLifecycle';
+import { activationUnresolved, admittedAt, HUB_EVIDENCE_SELECT, OTA_AUTHORIZED_WRITE_INTERVAL_MS, reconcileHubUpdateOffers, reportedOutcome, reportMatches } from '@/lib/hubUpdateLifecycle';
 
 // OTA release offers. Platform decides WHO MAY BE SHOWN a signed release; it never builds,
 // signs, or serves release bytes (those come from the approved artifact origin) and a Hub
@@ -83,6 +83,7 @@ export type OfferInput = { hubInstallationId: string; mode: 'STAGE' | 'ACTIVATE'
 
 export async function createHubUpdateOffer(tx: Db, actor: { id: string; role: string }, input: OfferInput, now = new Date()) {
   if (!otaOffersEnabled()) throw new Stage1AuthError(503, 'hub_update_offers_disabled');
+  refuseSingleOfferActivation(input.mode);
   const hub = await tx.hubInstallation.findUnique({ where: { id: input.hubInstallationId }, select: { id: true, homeId: true, serialNumberSnapshot: true, state: true } });
   if (!hub) throw new Stage1AuthError(404, 'hub_update_hub_unavailable');
   const offer = validateOfferEnvelope(input.envelope, hub.serialNumberSnapshot, now);
@@ -127,6 +128,7 @@ export async function transitionHubUpdateOffer(tx: Db, actor: { id: string; role
   const allowed = action === 'pause' ? offer.state === 'OFFERED' : action === 'resume' ? offer.state === 'PAUSED' && offer.expiresAt.getTime() > now.getTime() : offer.state === 'OFFERED' || offer.state === 'PAUSED';
   if (!allowed) throw new Stage1AuthError(409, 'hub_update_offer_transition_invalid');
   if (next === 'OFFERED') {
+    refuseSingleOfferActivation(offer.mode);
     const live = await tx.hubUpdateOffer.findFirst({ where: { hubInstallationId: offer.hubInstallationId, state: 'OFFERED' }, select: { id: true } });
     if (live) throw new Stage1AuthError(409, 'hub_update_offer_already_active');
     await assertNoUnresolvedActivation(tx, offer.hubInstallationId, offer.id);
@@ -172,6 +174,8 @@ export async function selectOfferForHub(db: Db, hub: { id: string }, now = new D
   if (!offer) return null; // the common case: one indexed read, no write
   const trust = await db.hubInstallation.findUnique({ where: { id: hub.id }, select: { updaterTrustState: true, updatePhase: true, updateReleaseId: true, updateAttemptId: true, activeReleaseVersion: true } });
   if (!trust || String(trust.updaterTrustState || '').toUpperCase() !== 'READY') return null;
+  // An activation the expansion policy would refuse today is withheld, however it was created.
+  if (offer.mode === 'ACTIVATE' && await expansionBlocker(db, offer, [hub.id], now, offer.createdAt)) return null;
   // Once the Hub reports this exact release active there is nothing left to offer: stop the
   // per-poll bandwidth and the bounded offer-bookkeeping writes.
   if (trust.updatePhase === 'active' && trust.activeReleaseVersion === offer.releaseVersion && reportMatches(offer, trust)) return null;
@@ -240,4 +244,51 @@ export function approvalSummary(offer: { releaseId: string; releaseVersion: stri
   const window = activation.window ? `${activation.window.timeZone} ${hhmm(activation.window.startMinute)}-${hhmm(activation.window.endMinute)}` : 'ANY TIME (no window)';
   return { targetHubSerials: payload.targetHubSerials ?? [], releaseId: offer.releaseId, releaseVersion: offer.releaseVersion, sequence: offer.sequence, mode: offer.mode,
     installWindow: window, notBefore: activation.notBefore ?? null, offerValidUntil: offer.expiresAt.toISOString(), manifestDigest: offer.manifestDigest };
+}
+
+const FAILURE_PROGRESS: ReadonlySet<Progress> = new Set(['ROLLED_BACK', 'MANUAL_RECOVERY', 'FAILED']);
+export const WAVE_STOP_PROGRESS: ReadonlySet<Progress> = new Set(['ROLLED_BACK', 'MANUAL_RECOVERY', 'FAILED', 'STALE_UNKNOWN']);
+
+export type GateRow = Parameters<typeof classifyProgress>[0] & { hubInstallationId: string; offerCount: number; authorizedAt: Date | null; expansionOverrideAt: Date | null;
+  hubInstallation: Parameters<typeof classifyProgress>[1] };
+
+/**
+ * Hubs on which a release has been tried and not yet proven. Stopping or expiring a wave does not clear
+ * this: only cloud confirmation, or an explicit CXO override, does. An offer that never reached its Hub
+ * proves and risks nothing, so it is ignored once ended.
+ */
+export function unprovenHubs(rows: GateRow[], now: Date): Map<string, Progress> {
+  const confirmed = new Set(rows.filter((row) => classifyProgress(row, row.hubInstallation, now) === 'CLOUD_CONFIRMED').map((row) => row.hubInstallationId));
+  const unproven = new Map<string, Progress>();
+  for (const row of rows) {
+    if (confirmed.has(row.hubInstallationId) || row.expansionOverrideAt) continue;
+    const progress = classifyProgress(row, row.hubInstallation, now);
+    const open = (row.state === 'OFFERED' || row.state === 'PAUSED') && row.expiresAt.getTime() > now.getTime();
+    const delivered = row.offerCount > 0 || Boolean(admittedAt({ ...row, mode: row.mode ?? 'ACTIVATE' })) || FAILURE_PROGRESS.has(progress);
+    if (!open && !delivered) continue;
+    const prior = unproven.get(row.hubInstallationId);
+    if (!prior || !FAILURE_PROGRESS.has(prior)) unproven.set(row.hubInstallationId, progress);
+  }
+  return unproven;
+}
+
+/**
+ * THE expansion policy, used when an activation is started, resumed and delivered: earlier attempts at the
+ * same release must be proven before it reaches any OTHER Hub. Retrying the unproven Hubs themselves stays
+ * possible: that is not expansion. `before` limits "earlier" to offers made no later than the one asking.
+ */
+export async function expansionBlocker(db: Db, offer: { releaseId: string; attemptId: string }, targetHubIds: Array<string | null>, now: Date, before?: Date): Promise<string | null> {
+  const found = await db.hubUpdateOffer.findMany({ where: { releaseId: offer.releaseId, attemptId: { not: offer.attemptId } }, include: { hubInstallation: { select: HUB_EVIDENCE_SELECT } } });
+  const earlier = before ? found.filter((row) => row.createdAt.getTime() <= before.getTime()) : found;
+  const unproven = unprovenHubs(earlier as GateRow[], now);
+  if (!unproven.size || targetHubIds.every((id) => id !== null && unproven.has(id))) return null;
+  return [...unproven.values()].some((progress) => WAVE_STOP_PROGRESS.has(progress)) ? 'hub_update_wave_blocked_by_failure' : 'hub_update_wave_previous_not_confirmed';
+}
+
+/**
+ * The single-offer path predates waves and has none of their eligibility checks, so it can no longer start
+ * or resume an activation. It still stages, pauses and stops. Activation goes through a signed wave.
+ */
+function refuseSingleOfferActivation(mode: string): void {
+  if (mode === 'ACTIVATE') throw new Stage1AuthError(409, 'hub_update_activation_requires_wave');
 }

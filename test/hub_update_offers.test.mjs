@@ -19,6 +19,12 @@ const read = (file) => fs.readFileSync(file, 'utf8');
 const NOW = new Date('2026-11-22T12:00:00Z');
 const HUB = { id: '11111111-1111-4111-8111-111111111111', homeId: '22222222-2222-4222-8222-222222222222', serialNumberSnapshot: 'PI-1', state: 'ACTIVE' };
 const EMPLOYEE = { id: '33333333-3333-4333-8333-333333333333', role: 'CXO' };
+// The single-offer path no longer activates, so activating rows are made as earlier builds left them.
+const activating = async (db, input = {}) => {
+  const created = await lib.createHubUpdateOffer(db, EMPLOYEE, { hubInstallationId: HUB.id, mode: 'STAGE', envelope: envelope(), ...input }, NOW);
+  db.rows.find((row) => row.id === created.offer.id).mode = 'ACTIVATE';
+  return created;
+};
 const keys = crypto.generateKeyPairSync('ed25519');
 
 function envelope(overrides = {}, sign = true) {
@@ -125,7 +131,7 @@ test('when a release public key is configured Platform also refuses an offer who
 test('creating an offer is idempotent per attempt, monotonic per Hub, one live offer at a time, and audited', async () => {
   await withEnv(ON, async () => {
     const db = fakeDb();
-    const input = (extra = {}, mode = 'ACTIVATE') => ({ hubInstallationId: HUB.id, mode, envelope: envelope(extra) });
+    const input = (extra = {}, mode = 'STAGE') => ({ hubInstallationId: HUB.id, mode, envelope: envelope(extra) });
     const first = await lib.createHubUpdateOffer(db, EMPLOYEE, input(), NOW);
     assert.equal(first.idempotent, false);
     assert.equal(db.audits.at(-1).action, 'hub_update_offer_created');
@@ -140,11 +146,23 @@ test('creating an offer is idempotent per attempt, monotonic per Hub, one live o
   });
 });
 
+test('the single-offer path cannot start or resume an activation', async () => {
+  await withEnv(ON, async () => {
+    const db = fakeDb();
+    await assert.rejects(() => lib.createHubUpdateOffer(db, EMPLOYEE, { hubInstallationId: HUB.id, mode: 'ACTIVATE', envelope: envelope() }, NOW), { code: 'hub_update_activation_requires_wave' });
+    assert.equal(db.rows.length, 0);
+    const { offer } = await activating(db);
+    await lib.transitionHubUpdateOffer(db, EMPLOYEE, offer.id, 'pause', NOW);
+    await assert.rejects(() => lib.transitionHubUpdateOffer(db, EMPLOYEE, offer.id, 'resume', NOW), { code: 'hub_update_activation_requires_wave' });
+    assert.equal((await lib.transitionHubUpdateOffer(db, EMPLOYEE, offer.id, 'revoke', NOW)).offer.state, 'REVOKED');
+  });
+});
+
 test('pause, resume and revoke follow a closed state machine and are audited', async () => {
   await withEnv(ON, async () => {
     const db = fakeDb();
-    const { offer } = await lib.createHubUpdateOffer(db, EMPLOYEE, { hubInstallationId: HUB.id, mode: 'ACTIVATE', envelope: envelope() }, NOW);
-    assert.equal((await lib.selectOfferForHub(db, HUB, NOW)).activationLeaseMs, 20_000);
+    const { offer } = await lib.createHubUpdateOffer(db, EMPLOYEE, { hubInstallationId: HUB.id, mode: 'STAGE', envelope: envelope() }, NOW);
+    assert.equal((await lib.selectOfferForHub(db, HUB, NOW)).mode, 'stage');
     const step = (action) => lib.transitionHubUpdateOffer(db, EMPLOYEE, offer.id, action, NOW);
     assert.equal((await step('pause')).offer.state, 'PAUSED');
     assert.equal((await step('pause')).idempotent, true);
@@ -160,7 +178,7 @@ test('pause, resume and revoke follow a closed state machine and are audited', a
 test('a stale pause cannot overwrite a committed revoke', async () => {
   await withEnv(ON, async () => {
     const db = fakeDb();
-    const { offer } = await lib.createHubUpdateOffer(db, EMPLOYEE, { hubInstallationId: HUB.id, mode: 'ACTIVATE', envelope: envelope() }, NOW);
+    const { offer } = await activating(db);
     const update = db.hubUpdateOffer.update;
     db.hubUpdateOffer.update = async (input) => {
       db.rows[0].state = 'REVOKED';
@@ -176,7 +194,7 @@ test('a stale pause cannot overwrite a committed revoke', async () => {
 test('a stop committed during offer lookup prevents lease issuance', async () => {
   await withEnv(ON, async () => {
     const db = fakeDb();
-    const { offer } = await lib.createHubUpdateOffer(db, EMPLOYEE, { hubInstallationId: HUB.id, mode: 'ACTIVATE', envelope: envelope() }, NOW);
+    const { offer } = await activating(db);
     const lookup = db.hubInstallation.findUnique;
     db.hubInstallation.findUnique = async (...args) => {
       await lib.transitionHubUpdateOffer(db, EMPLOYEE, offer.id, 'pause', NOW);

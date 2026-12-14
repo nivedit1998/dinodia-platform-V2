@@ -408,3 +408,16 @@ test('override route: CXO only, recent sign-in, same origin and serialisable', (
   assert.match(route, /readWaveBody\(request, \['releaseId', 'waveId', 'reason'\]/);
   assert.match(route, /isolationLevel: 'Serializable'/);
 });
+
+test('a pre-existing activation for a second Hub is neither delivered nor resumed while the first is unproven', () => withEnv(ON, async () => {
+  const h1 = hub(1); const h2 = hub(2); const db = await started([h1, h2]);
+  deliver(db.rows[0]);
+  // As the retired single-offer path left it: same release, another Hub, no gate applied.
+  db.rows.push({ ...db.rows[0], id: 'offer-legacy', hubInstallationId: 'hub-2', attemptId: 'legacy', sequence: 6, offerCount: 0, firstOfferedAt: null, lastOfferedAt: null, authorizedAt: null });
+  db.hubInstallation.findUnique = async () => ({ updaterTrustState: 'READY', updatePhase: 'idle', updateReleaseId: null, updateAttemptId: null, activeReleaseVersion: '2.0.2' });
+  assert.equal(await offers.selectOfferForHub(db, { id: 'hub-2' }, NOW), null, 'delivery is withheld');
+  db.rows.at(-1).state = 'PAUSED';
+  await assert.rejects(() => waves.transitionHubUpdateWave(db, CXO, envelope().payload.releaseId, 'legacy', 'resume', NOW), { code: 'hub_update_wave_previous_not_confirmed' });
+  assert.equal(db.rows.at(-1).state, 'PAUSED');
+  assert.equal((await waves.transitionHubUpdateWave(db, OPS, envelope().payload.releaseId, 'legacy', 'revoke', NOW)).changed, 1, 'stop still works');
+}));

@@ -1,7 +1,9 @@
 import type { Prisma } from '@prisma/client';
 import { Stage1AuthError } from '@/lib/stage1Auth';
 import { activationUnresolved, admittedAt, HUB_EVIDENCE_SELECT, reconcileHubUpdateOffers, retirementOf, withSupersession } from '@/lib/hubUpdateLifecycle';
-import { approvalSummary, classifyProgress, otaOffersEnabled, validateOfferEnvelope, type OfferPayload, type Progress } from '@/lib/hubUpdateOffers';
+import { approvalSummary, classifyProgress, expansionBlocker, otaOffersEnabled, unprovenHubs, validateOfferEnvelope, WAVE_STOP_PROGRESS, type GateRow, type OfferPayload, type Progress } from '@/lib/hubUpdateOffers';
+
+export { WAVE_STOP_PROGRESS };
 
 // Rollout waves for signed Hub releases, controlled from the Company Portal Hubs page.
 //
@@ -13,10 +15,6 @@ import { approvalSummary, classifyProgress, otaOffersEnabled, validateOfferEnvel
 
 type Db = Prisma.TransactionClient;
 export type WaveAction = 'pause' | 'resume' | 'revoke';
-
-const FAILURE_PROGRESS: ReadonlySet<Progress> = new Set(['ROLLED_BACK', 'MANUAL_RECOVERY', 'FAILED']);
-
-export const WAVE_STOP_PROGRESS: ReadonlySet<Progress> = new Set(['ROLLED_BACK', 'MANUAL_RECOVERY', 'FAILED', 'STALE_UNKNOWN']);
 
 type HubRow = { id: string; homeId: string; serialNumberSnapshot: string; state: string; lifecycleStatus: string; updaterTrustState: string; activeReleaseVersion: string | null;
   updatePhase: string; updateReleaseId: string | null };
@@ -66,40 +64,6 @@ async function resolveTargets(db: Db, payload: OfferPayload, now: Date) {
   return { bySerial, targets: payload.targetHubSerials.map((serial) => eligibility(bySerial.get(serial), serial, payload, liveHubIds, newestSequence, unresolvedHubIds)) };
 }
 
-type GateRow = Parameters<typeof classifyProgress>[0] & { hubInstallationId: string; offerCount: number; authorizedAt: Date | null; expansionOverrideAt: Date | null;
-  hubInstallation: Parameters<typeof classifyProgress>[1] };
-
-/**
- * Hubs on which a release has been tried and not yet proven. Stopping or expiring a wave does not clear
- * this: only cloud confirmation, or an explicit CXO override, does. An offer that never reached its Hub
- * proves and risks nothing, so it is ignored once ended.
- */
-function unprovenHubs(rows: GateRow[], now: Date): Map<string, Progress> {
-  const confirmed = new Set(rows.filter((row) => classifyProgress(row, row.hubInstallation, now) === 'CLOUD_CONFIRMED').map((row) => row.hubInstallationId));
-  const unproven = new Map<string, Progress>();
-  for (const row of rows) {
-    if (confirmed.has(row.hubInstallationId) || row.expansionOverrideAt) continue;
-    const progress = classifyProgress(row, row.hubInstallation, now);
-    const open = (row.state === 'OFFERED' || row.state === 'PAUSED') && row.expiresAt.getTime() > now.getTime();
-    const delivered = row.offerCount > 0 || Boolean(admittedAt({ ...row, mode: row.mode ?? 'ACTIVATE' })) || FAILURE_PROGRESS.has(progress);
-    if (!open && !delivered) continue;
-    const prior = unproven.get(row.hubInstallationId);
-    if (!prior || !FAILURE_PROGRESS.has(prior)) unproven.set(row.hubInstallationId, progress);
-  }
-  return unproven;
-}
-
-/**
- * Earlier waves of the same release must be proven before it reaches any OTHER Hub. Retrying the unproven
- * Hubs themselves stays possible: that is not expansion.
- */
-async function earlierWavesBlocker(db: Db, payload: OfferPayload, targetHubIds: Array<string | null>, now: Date): Promise<string | null> {
-  const earlier = await db.hubUpdateOffer.findMany({ where: { releaseId: payload.releaseId, attemptId: { not: payload.attemptId } }, include: { hubInstallation: { select: HUB_EVIDENCE_SELECT } } });
-  const unproven = unprovenHubs(earlier as GateRow[], now);
-  if (!unproven.size || targetHubIds.every((id) => id !== null && unproven.has(id))) return null;
-  return [...unproven.values()].some((progress) => WAVE_STOP_PROGRESS.has(progress)) ? 'hub_update_wave_blocked_by_failure' : 'hub_update_wave_previous_not_confirmed';
-}
-
 /** What the approver sees before a wave exists: exact Hubs, release, window, validity, digest and per-Hub eligibility. */
 export async function previewHubUpdateWave(db: Db, envelope: unknown, now = new Date()) {
   if (!otaOffersEnabled()) throw new Stage1AuthError(503, 'hub_update_offers_disabled');
@@ -108,7 +72,7 @@ export async function previewHubUpdateWave(db: Db, envelope: unknown, now = new 
   let validated: ReturnType<typeof validateOfferEnvelope> | null = null;
   for (const target of targets) validated = validateOfferEnvelope(envelope, target.hubSerial, now);
   if (!validated) throw new Stage1AuthError(400, 'hub_update_offer_hub_not_targeted');
-  const blocker = await earlierWavesBlocker(db, payload, targets.map((target) => target.hubInstallationId), now);
+  const blocker = await expansionBlocker(db, payload, targets.map((target) => target.hubInstallationId), now);
   const summary = approvalSummary({ releaseId: payload.releaseId, releaseVersion: payload.releaseVersion, sequence: payload.sequence, mode: 'ACTIVATE', expiresAt: validated.expiresAt,
     manifestDigest: validated.manifestDigest, envelope: { payload } });
   return { summary, waveId: payload.attemptId, targets, canStart: !blocker && targets.every((target) => target.eligible), blocker };
@@ -157,6 +121,13 @@ export async function transitionHubUpdateWave(tx: Db, actor: { id: string; role:
   const rows = await tx.hubUpdateOffer.findMany({ where: { releaseId, attemptId: waveId }, include: { hubInstallation: { select: { homeId: true, ...HUB_EVIDENCE_SELECT } } } });
   if (!rows.length) throw new Stage1AuthError(404, 'hub_update_wave_unavailable');
   const next = action === 'pause' ? 'PAUSED' : action === 'resume' ? 'OFFERED' : 'REVOKED';
+  if (action === 'resume') {
+    // Resuming re-opens delivery, so it answers to the same expansion policy as starting.
+    const paused = rows.filter((row) => row.state === 'PAUSED' && row.expiresAt.getTime() > now.getTime());
+    const blocker = paused.length ? await expansionBlocker(tx, { releaseId, attemptId: waveId }, paused.map((row) => row.hubInstallationId), now,
+      new Date(Math.max(...paused.map((row) => row.createdAt.getTime())))) : null;
+    if (blocker) throw new Stage1AuthError(409, blocker);
+  }
   let changed = 0;
   let admitted = 0; // Hubs that may still be installing on a lease issued before this action: it cannot be recalled.
   for (const row of rows) {

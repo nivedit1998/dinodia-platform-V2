@@ -29,7 +29,8 @@ function load(file) {
   new Function('require', 'module', 'exports', ts.transpileModule(fs.readFileSync(path.join(root, file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
   }).outputText)((id) => {
-    if (id === '@/lib/stage1Auth' || id === './stage1Auth') return { Stage1AuthError: AuthError };
+    if (id === '@/lib/stage1Auth' || id === './stage1Auth') return authStub;
+    if (id === '@/lib/prisma') return { get prisma() { return db; } };
     if (id.startsWith('@/') || id.startsWith('./') || id.startsWith('../')) {
       const base = id.startsWith('@/') ? path.join('src', id.slice(2)) : path.join(path.dirname(file), id);
       const found = [`${base}.ts`, `${base}.mjs`, base].find((candidate) => fs.existsSync(path.join(root, candidate)) && fs.statSync(path.join(root, candidate)).isFile());
@@ -42,6 +43,11 @@ function load(file) {
   return loaded.exports;
 }
 class AuthError extends Error { constructor(status, code) { super(code); this.status = status; this.code = code; } }
+// Only sign-in is stubbed for the route handlers: who the employee is, and their role. Everything else is real.
+let actor = null;
+const signedIn = async (_request, roles) => { if (!roles.includes(actor.role)) throw new AuthError(403, 'employee_role_denied'); return actor; };
+const authStub = { Stage1AuthError: AuthError, requireEmployee: signedIn, requireEmployeeRecentAuth: signedIn,
+  authErrorResponse: (error) => Response.json({ ok: false, error: error.code || error.message }, { status: error.status || 500 }) };
 const psql = (sql) => execFileSync('docker', ['exec', '-i', name, 'psql', '-U', 'postgres', '-d', 'dinodia_ota', '-v', 'ON_ERROR_STOP=1', '-At', '-c', sql], { encoding: 'utf8' }).trim();
 
 try {
@@ -88,7 +94,7 @@ try {
     for (const [col, v] of Object.entries(overrides)) values[col] = v;
     return psql(`SET session_replication_role = replica; INSERT INTO public."${table}" (${Object.keys(values).map((c) => `"${c}"`).join(',')}) VALUES (${Object.values(values).join(',')}) RETURNING id`).split('\n').find((l) => /^[0-9a-f-]{36}$/.test(l));
   };
-  const serials = ['PI-EXPIRED', 'PI-CONFIRMED', 'PI-PAUSED', 'PI-UNRESOLVED', 'PI-FRESH', 'PI-RACE', 'PI-SAFE', 'PI-SAFE-2'];
+  const serials = ['PI-EXPIRED', 'PI-CONFIRMED', 'PI-PAUSED', 'PI-UNRESOLVED', 'PI-FRESH', 'PI-RACE', 'PI-SAFE', 'PI-SAFE-2', 'PI-ROUTE-A', 'PI-ROUTE-B', 'PI-ROUTE-C', 'PI-ROUTE-D'];
   const hubs = Object.fromEntries(serials.map((serial) => [serial, fill('HubInstallation', { homeId: `'${fill('Home', {})}'`, manufacturingIdentityId: `'${fill('HubManufacturingIdentity', { serialNumber: `'${serial}'` })}'`, serialNumberSnapshot: `'${serial}'`, state: `'ACTIVE'`, lifecycleStatus: `'ACTIVE'`, updaterTrustState: `'READY'`, activeReleaseVersion: `'2.0.3'` })]));
   const RELEASE = 'native-v2-aaaaaaaaaaaaaaaaaaaaaaaa';
   const oldRow = (serial, { state = 'OFFERED', attempt, expires = "now() + interval '1 day'", delivered = true }) => psql(`INSERT INTO public."HubUpdateOffer" ("hubInstallationId","releaseId","releaseVersion","attemptId","sequence","mode","state","envelope","manifestDigest","artifactSha256","expiresAt","createdByEmployeeId","offerCount","lastOfferedAt")
@@ -315,6 +321,82 @@ try {
   await settle('pair', 'PI-SAFE-2');
   assert.deepEqual([await reasonFor('PI-SAFE'), await reasonFor('PI-SAFE-2')], ['hub_activation_unresolved', null]);
   step('expansion override', 'clears no Hub; each Hub unblocks only on its own evidence');
+
+  // ---- 5. every activation path answers to one policy, at the real route handlers (§15.ai finding 1) --
+  const single = load('src/app/api/company/hub-updates/route.ts');
+  const singleAction = load('src/app/api/company/hub-updates/[offerId]/route.ts');
+  const waveRoute = load('src/app/api/company/hub-updates/waves/route.ts');
+  const waveAction = load('src/app/api/company/hub-updates/waves/action/route.ts');
+  const waveOverride = load('src/app/api/company/hub-updates/waves/override/route.ts');
+  process.env.DINODIA_OTA_MAX_TARGET_HUBS = '1'; // the pilot cap
+  const origin = 'http://portal.example.invalid';
+  const call = async (handler, body, { as = CXO, params, from = origin } = {}) => {
+    actor = as;
+    const response = await handler(new Request(`${origin}/api`, { method: 'POST', headers: { origin: from, 'content-type': 'application/json' }, body: JSON.stringify(body) }), params ? { params: Promise.resolve(params) } : undefined);
+    const json = await response.json();
+    return [response.status, json.error ?? null, json];
+  };
+  const startWave = async (env) => {
+    const preview = await waves.previewHubUpdateWave(db, env);
+    return (await call(waveRoute.POST, { envelope: env, confirmManifestDigest: preview.summary.manifestDigest })).slice(0, 2);
+  };
+  const singleCreate = async (serial, env, mode = 'ACTIVATE') => (await call(single.POST, { hubInstallationId: hubs[serial], mode, envelope: env })).slice(0, 2);
+  const R1 = 'native-v2-111111111111111111111111';
+  const lease = (serial) => offers.selectOfferForHub(db, { id: hubs[serial] });
+
+  // An unconfirmed first wave: the Hub was admitted and then went quiet.
+  assert.deepEqual(await startWave(envelope(['PI-ROUTE-A'], 'r-a', 30, R1)), [201, null]);
+  await db.hubInstallation.updateMany({ where: { id: { in: [hubs['PI-ROUTE-A'], hubs['PI-ROUTE-B'], hubs['PI-ROUTE-C'], hubs['PI-ROUTE-D']] } }, data: { updaterTrustState: 'READY', updatePhase: 'idle' } });
+  assert.equal((await lease('PI-ROUTE-A')).mode, 'activate');
+  assert.deepEqual((await call(waveAction.POST, { releaseId: R1, waveId: 'r-a', action: 'revoke' }, { as: OPS })).slice(0, 2), [200, null]);
+
+  // A second signed manifest for the same unproven release, one target, by either route.
+  assert.deepEqual(await singleCreate('PI-ROUTE-B', envelope(['PI-ROUTE-B'], 'r-b-single', 31, R1)), [409, 'hub_update_activation_requires_wave']);
+  assert.equal(await db.hubUpdateOffer.count({ where: { hubInstallationId: hubs['PI-ROUTE-B'] } }), 0);
+  assert.deepEqual(await startWave(envelope(['PI-ROUTE-B'], 'r-b', 31, R1)), [409, 'hub_update_wave_previous_not_confirmed']);
+  step('single-offer route and wave route: a second Hub is refused while the first is unconfirmed');
+  const two = envelope(['PI-ROUTE-B', 'PI-ROUTE-C'], 'r-two', 31, R1);
+  assert.deepEqual((await call(waveRoute.POST, { envelope: two, confirmManifestDigest: 'f'.repeat(64) })).slice(0, 2), [400, 'hub_update_offer_too_many_hubs']);
+  assert.deepEqual((await call(waveRoute.POST, { envelope: two, confirmManifestDigest: 'f'.repeat(64) }, { as: OPS })).slice(0, 2), [403, 'employee_role_denied']);
+  assert.deepEqual((await call(waveOverride.POST, { releaseId: R1, waveId: 'r-a', reason: 'synthetic reason for this check' }, { from: 'http://elsewhere.invalid' })).slice(0, 2), [403, 'hub_update_origin_required']);
+  step('pilot cap, CXO-only start and same-origin still enforced');
+
+  // The explicit override widens the release; it never clears the original Hub.
+  assert.deepEqual((await call(waveOverride.POST, { releaseId: R1, waveId: 'r-a', reason: 'synthetic reason for this check' })).slice(0, 2), [200, null]);
+  assert.deepEqual(await startWave(envelope(['PI-ROUTE-B'], 'r-b', 31, R1)), [201, null]);
+  assert.deepEqual(await startWave(envelope(['PI-ROUTE-A'], 'r-a-retry', 32, R1)), [409, 'hub_update_wave_target_hub_activation_unresolved']);
+  step('audited override', 'the second Hub may start; the original Hub stays blocked');
+  await call(waveAction.POST, { releaseId: R1, waveId: 'r-b', action: 'revoke' });
+  assert.equal((await lifecycle.recordRestObservation(db, hubs['PI-ROUTE-A'], reading(await later('PI-ROUTE-A', 'r-a')))).proven, 1);
+  assert.deepEqual(await startWave(envelope(['PI-ROUTE-A'], 'r-a-retry', 32, R1)), [201, null]);
+  step('legitimate retry on the original Hub after valid evidence');
+
+  // A failed first wave of another release.
+  const R2 = 'native-v2-222222222222222222222222';
+  assert.deepEqual(await startWave(envelope(['PI-ROUTE-C'], 'f-c', 40, R2)), [201, null]);
+  assert.equal((await lease('PI-ROUTE-C')).mode, 'activate');
+  await report('PI-ROUTE-C', { releaseId: R2, attemptId: 'f-c', phase: 'rolled_back', resultCode: 'ROLLED_BACK' });
+  assert.deepEqual(await startWave(envelope(['PI-ROUTE-D'], 'f-d', 41, R2)), [409, 'hub_update_wave_blocked_by_failure']);
+  assert.deepEqual(await singleCreate('PI-ROUTE-D', envelope(['PI-ROUTE-D'], 'f-d-single', 41, R2)), [409, 'hub_update_activation_requires_wave']);
+  step('after a rolled-back wave, neither route reaches another Hub');
+
+  // Offers the single-offer route made before this change: stageable, stoppable, never activated around the policy.
+  const legacy = async (serial, attemptId, sequenceNo, state) => {
+    const env = envelope([serial], attemptId, sequenceNo, R2);
+    return db.hubUpdateOffer.create({ data: { hubInstallationId: hubs[serial], releaseId: R2, releaseVersion: '2.2.0', attemptId, sequence: sequenceNo, mode: 'ACTIVATE', state,
+      envelope: env, manifestDigest: 'a'.repeat(64), artifactSha256: 'e'.repeat(64), expiresAt: new Date(Date.now() + 3600_000), createdByEmployeeId: CXO.id } });
+  };
+  const old = await legacy('PI-ROUTE-D', 'legacy-d', 41, 'OFFERED');
+  assert.equal(await lease('PI-ROUTE-D'), null, 'delivery is withheld');
+  const singleStep = (action, id) => call(singleAction.POST, { action }, { params: { offerId: id } }).then((r) => r.slice(0, 2));
+  assert.deepEqual(await singleStep('pause', old.id), [200, null]);
+  assert.deepEqual(await singleStep('resume', old.id), [409, 'hub_update_activation_requires_wave']);
+  assert.deepEqual((await call(waveAction.POST, { releaseId: R2, waveId: 'legacy-d', action: 'resume' })).slice(0, 2), [409, 'hub_update_wave_blocked_by_failure']);
+  assert.deepEqual(await singleStep('revoke', old.id), [200, null]);
+  step('a pre-existing single offer', 'not delivered, not resumable by either route while the release is unproven; pause and stop still work');
+  assert.deepEqual(await singleCreate('PI-ROUTE-B', envelope(['PI-ROUTE-B'], 'stage-only', 50, 'native-v2-333333333333333333333333'), 'STAGE'), [201, null]);
+  assert.equal((await lease('PI-ROUTE-B')).activationLeaseMs, null);
+  step('the single-offer route still stages, without any activation lease');
 
   await waves.listHubUpdateRollouts(db);
   console.log('HUB UPDATE RETIREMENT DB CHECK PASSED');
