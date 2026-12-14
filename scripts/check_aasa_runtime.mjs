@@ -66,7 +66,7 @@ try {
     applinks: {
       apps: [],
       details: [{
-        appIDs: ['P759CSZK34.com.dinodia.DinodiaV2'],
+        appIDs: ['P759CSZK34.com.dinodia.Dinodia', 'P759CSZK34.com.dinodia.DinodiaV2'],
         components: [{ '/': '/app/*' }],
       }],
     },

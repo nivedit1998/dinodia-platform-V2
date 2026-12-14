@@ -54,7 +54,7 @@ test('completion push sends the supplied banner (or a friendly default) tagged f
   assert.deepEqual(result, { outcome: 'ACCEPTED' });
   assert.equal(captured.host, 'api.sandbox.push.apple.com');
   assert.equal(captured.path, `/3/device/${token}`);
-  assert.equal(captured.headers['apns-topic'], 'com.dinodia.DinodiaV2');
+  assert.equal(captured.headers['apns-topic'], 'com.dinodia.Dinodia');
   assert.equal(captured.headers['apns-push-type'], 'alert');
   assert.equal(captured.headers['apns-collapse-id'], requestId);
   assert.equal(captured.headers['apns-expiration'], String(Math.floor(expiresAt.getTime() / 1000)));

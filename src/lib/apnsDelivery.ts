@@ -5,7 +5,7 @@ export type ApnsEnvironment = 'DEVELOPMENT' | 'PRODUCTION';
 export type ApnsResult = { outcome: 'ACCEPTED' } | { outcome: 'INVALID_TOKEN' } | { outcome: 'RETRY' } | { outcome: 'FAILED' };
 export type ApnsConfig = { teamId: string; keyId: string; privateKey: crypto.KeyObject };
 
-const APNS_TOPIC = 'com.dinodia.DinodiaV2';
+const APNS_TOPIC = 'com.dinodia.Dinodia';
 const TOKEN_PATTERN = /^(?:[A-Fa-f0-9]{2}){32,256}$/;
 let cachedProviderToken: { cacheKey: string; issuedAt: number; token: string } | null = null;
 
