@@ -21,7 +21,7 @@
     "src/lib/alexa/endpointBuilder.ts": "51af4b5b0bcbece21232d9376262263825d3f2f0fbfbd38f4a1535bc8722ab2d",
     "src/lib/alexa/friendlyName.ts": "2289a89195f4350b550eaec62a4895850b81dbfadd7d2a90e95a0b82867ad93a",
     "src/lib/alexa/stateReport.ts": "3d24b5dbe46e0c0ed9f433b9ec6c42022d4ed686098c398698e0fe208fe5dfa6",
-    "src/lib/apnsDelivery.ts": "b7f7014f3006417fd5f09f2927f877ee3b1075be7ca715aa282c8abb1d05b014",
+    "src/lib/apnsDelivery.ts": "227d8d90b38f2d4f095eb7a924f300e4dfbcaecde3ffc96601e42c8267a480ee",
     "src/lib/roomAccessNotices.ts": "0e9270ea56a7b66e2cc62dcdb3bc1fbd08a01aa140b1e7528a29e62a12e44c96",
     "src/lib/noticeContent.ts": "a93009f0057ea3941cefb4688699d3adebacfc72d4ad670cf683a00242e9dc14",
     "src/lib/serializableTransaction.ts": "68617b2e4be2e144a93847a0739980ce045e18809dd4f5f610f4979d367e3b19",

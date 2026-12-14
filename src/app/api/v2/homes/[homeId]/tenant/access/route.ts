@@ -13,6 +13,7 @@ import { deleteTenantPrivateDeviceCloudData } from '@/lib/nativeTenantDeviceClea
 import { retireNativeAutomations } from '@/lib/nativeAutomations/lifecycle';
 import { refreshNativeAutomationCloudRevision } from '@/lib/nativeAutomations/delivery';
 import { retireAlexaLinksWithoutHomes } from '@/lib/alexa/accountRemovalReport';
+import { confirmationSessionId, renewedSignIn } from '@/lib/renewedSignIn';
 
 export const dynamic = 'force-dynamic';
 
@@ -102,10 +103,6 @@ export async function DELETE(request: Request, context: { params: Promise<{ home
     const proof = body.proof;
     const proofHash = sha256(proof);
     const value = proofValue;
-    const digest = operationDigest({ customerAccountId: selected.id, customerSessionId: selected.sessionId,
-      trustedDeviceId: selected.trustedDeviceId, homeId, membershipId, hubInstallationId: selected.hubInstallationId,
-      operationKind: OPERATION, targetIds: [membershipId, homeId], value });
-
     const receipt = await serializableTransaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "CustomerAccount" WHERE "id" = ${selected.id}::uuid FOR UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "CustomerSession" WHERE "id" = ${selected.sessionId}::uuid FOR UPDATE`;
@@ -113,14 +110,17 @@ export async function DELETE(request: Request, context: { params: Promise<{ home
       await tx.$queryRaw`SELECT "id" FROM "HomeMembership" WHERE "id" = ${membershipId}::uuid FOR UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "Home" WHERE "id" = ${homeId}::uuid FOR UPDATE`;
       const now = new Date();
-      const [account, session, device, membership, home] = await Promise.all([
+      const signIn = { sessionId: selected.sessionId, accountId: selected.id, trustedDeviceId: selected.trustedDeviceId };
+      const [account, presentedSession, device, membership, home] = await Promise.all([
         tx.customerAccount.findUnique({ where: { id: selected.id }, select: { id: true, status: true, securityVersion: true, emailNormalized: true } }),
         tx.customerSession.findUnique({ where: { id: selected.sessionId }, select: { id: true, customerAccountId: true, trustedDeviceId: true, refreshTokenHash: true, accessTokenHash: true, accessTokenExpiresAt: true, securityVersion: true, trustedDeviceSessionVersion: true, revokedAt: true, expiresAt: true, absoluteExpiresAt: true } }),
         tx.trustedDevice.findUnique({ where: { id: selected.trustedDeviceId }, select: { id: true, customerAccountId: true, revokedAt: true, sessionVersion: true } }),
         tx.homeMembership.findUnique({ where: { id: membershipId }, select: { id: true, customerAccountId: true, homeId: true, role: true, status: true, accessRevision: true } }),
         tx.home.findUnique({ where: { id: homeId }, select: { lifecycle: true, installationStatus: true, managementRevision: true, activeHubInstallationId: true } }),
       ]);
-      const currentCredential = session && (selected.credentialKind === 'account_access'
+      const renewed = await renewedSignIn(tx, signIn, now);
+      const session = renewed ?? presentedSession;
+      const currentCredential = renewed ? true : session && (selected.credentialKind === 'account_access'
         ? selected.tokenHash === session.accessTokenHash && Boolean(session.accessTokenExpiresAt && session.accessTokenExpiresAt > now)
         : selected.credentialKind === 'account_refresh'
           ? selected.tokenHash === session.refreshTokenHash && session.expiresAt > now
@@ -146,8 +146,12 @@ export async function DELETE(request: Request, context: { params: Promise<{ home
       // serializable transaction retries if a concurrent writer changed that
       // account while this transaction waited, so final-account deletion is
       // decided from a consistent relationship snapshot.
+      const confirmedSessionId = await confirmationSessionId(tx, { ...signIn, proofHash }, now);
+      const digest = operationDigest({ customerAccountId: selected.id, customerSessionId: confirmedSessionId,
+        trustedDeviceId: selected.trustedDeviceId, homeId, membershipId, hubInstallationId: selected.hubInstallationId,
+        operationKind: OPERATION, targetIds: [membershipId, homeId], value });
       const proofUse = await tx.stepUpAuthorization.updateMany({ where: {
-        nonceHash: proofHash, customerAccountId: selected.id, customerSessionId: selected.sessionId,
+        nonceHash: proofHash, customerAccountId: selected.id, customerSessionId: confirmedSessionId,
         trustedDeviceId: selected.trustedDeviceId, homeId, membershipId, operationKind: OPERATION,
         targetDigest: targetDigest([membershipId, homeId]), normalizedValueDigest: digest,
         policyRevision: selected.policyRevision, consumedAt: null, revokedAt: null, expiresAt: { gt: now },

@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server';
+import { confirmationSessionId, renewedSignIn } from '@/lib/renewedSignIn';
+import { serializableTransaction } from '@/lib/serializableTransaction';
 import { prisma } from '@/lib/prisma';
 import { nativeV1ErrorResponse } from '@/lib/contracts/nativeV1Error';
 import { cookieToken, requireCustomer, requireCustomerAccountSession, Stage1AuthError } from '@/lib/stage1Auth';
@@ -27,28 +29,32 @@ export async function DELETE(request: Request, context: { params: Promise<{ trus
     const proof = String(requestBody.proof ?? request.headers.get('x-dinodia-step-up-proof') ?? '');
     if (account) {
       const targetIds = [trustedDeviceId];
-      const digest = operationDigest({ customerAccountId: account.id, customerSessionId: account.sessionId, trustedDeviceId: account.trustedDeviceId, operationKind: 'trusted_device_remove', targetIds, value: null });
-      await prisma.$transaction(async (tx) => {
+      await serializableTransaction(async (tx) => {
         await tx.$queryRaw`SELECT "id" FROM "CustomerAccount" WHERE "id" = ${account.id}::uuid FOR UPDATE`;
         await tx.$queryRaw`SELECT "id" FROM "CustomerSession" WHERE "id" = ${account.sessionId}::uuid FOR UPDATE`;
         await tx.$queryRaw`SELECT "id" FROM "TrustedDevice" WHERE "id" = ${trustedDeviceId}::uuid FOR UPDATE`;
         const now = new Date();
-        const [currentAccount, currentSession, target] = await Promise.all([
+        const signIn = { sessionId: account.sessionId, accountId: account.id, trustedDeviceId: account.trustedDeviceId };
+        const [currentAccount, presentedSession, target] = await Promise.all([
           tx.customerAccount.findUnique({ where: { id: account.id }, select: { status: true, securityVersion: true } }),
           tx.customerSession.findUnique({ where: { id: account.sessionId }, select: { customerAccountId: true, trustedDeviceId: true, refreshTokenHash: true, securityVersion: true, trustedDeviceSessionVersion: true, revokedAt: true, expiresAt: true, absoluteExpiresAt: true, trustedDevice: { select: { customerAccountId: true, sessionVersion: true, revokedAt: true } } } }),
           tx.trustedDevice.findUnique({ where: { id: trustedDeviceId }, select: { id: true, customerAccountId: true, revokedAt: true } }),
         ]);
+        const renewed = await renewedSignIn(tx, signIn, now);
+        const currentSession = renewed ?? presentedSession;
         if (!currentAccount || currentAccount.status !== 'ACTIVE' || currentAccount.securityVersion !== account.securityVersion
           || !currentSession || currentSession.customerAccountId !== account.id || currentSession.trustedDeviceId !== account.trustedDeviceId
-          || currentSession.refreshTokenHash !== account.refreshTokenHash || currentSession.securityVersion !== account.securityVersion
+          || (!renewed && currentSession.refreshTokenHash !== account.refreshTokenHash) || currentSession.securityVersion !== account.securityVersion
           || currentSession.revokedAt || currentSession.expiresAt <= now || currentSession.absoluteExpiresAt <= now
           || currentSession.trustedDevice.customerAccountId !== account.id || currentSession.trustedDevice.revokedAt
           || currentSession.trustedDevice.sessionVersion !== currentSession.trustedDeviceSessionVersion) {
           throw new Stage1AuthError(401, 'customer_session_invalid', 'The customer account session is no longer active');
         }
         if (!target || target.customerAccountId !== account.id || target.revokedAt) throw new Stage1AuthError(404, 'trusted_device_not_found', 'The trusted device was not found');
+        const confirmedSessionId = await confirmationSessionId(tx, { ...signIn, proofHash: sha256(proof) }, now);
+        const digest = operationDigest({ customerAccountId: account.id, customerSessionId: confirmedSessionId, trustedDeviceId: account.trustedDeviceId, operationKind: 'trusted_device_remove', targetIds, value: null });
         const proofUse = await tx.stepUpAuthorization.updateMany({ where: {
-          nonceHash: sha256(proof), customerAccountId: account.id, customerSessionId: account.sessionId,
+          nonceHash: sha256(proof), customerAccountId: account.id, customerSessionId: confirmedSessionId,
           trustedDeviceId: account.trustedDeviceId, homeId: null, membershipId: null,
           operationKind: 'trusted_device_remove', targetDigest: targetDigest(targetIds), normalizedValueDigest: digest,
           policyRevision: account.securityVersion, consumedAt: null, revokedAt: null, expiresAt: { gt: now },
@@ -58,7 +64,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ trus
         await tx.customerSession.updateMany({ where: { trustedDeviceId, revokedAt: null }, data: { revokedAt: now, revokeReason: 'trusted_device_removed', accessTokenHash: null, accessTokenExpiresAt: null } });
         await tx.offlineMembershipAuthorisation.updateMany({ where: { trustedDeviceId, revokedAt: null }, data: { revokedAt: now, revokeReason: 'trusted_device_removed' } });
         await tx.auditEvent.create({ data: { actorType: 'CUSTOMER', actorId: account.id, category: 'SECURITY', action: 'trusted_device_removed', targetType: 'TrustedDevice', targetId: trustedDeviceId, metadata: { accountWide: true, otherInstallationsRevoked: true }, purgeAt: new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000) } });
-      }, { isolationLevel: 'Serializable' });
+      });
     } else if (customer) {
       await consumeStepUp({ proof, customerAccountId: customer.id, customerSessionId: customer.sessionId, trustedDeviceId: customer.trustedDeviceId, homeId: customer.homeId, membershipId: customer.membershipId, hubInstallationId: customer.hubInstallationId, operationKind: 'trusted_device_remove', targetIds: [trustedDeviceId], value: null, policyRevision: customer.policyRevision });
       const device = await prisma.trustedDevice.findUnique({ where: { id: trustedDeviceId }, select: { id: true, customerAccountId: true, revokedAt: true } });

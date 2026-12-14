@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server';
+import { confirmationSessionId, renewedSignIn } from '@/lib/renewedSignIn';
+import { serializableTransaction } from '@/lib/serializableTransaction';
 import { prisma } from '@/lib/prisma';
 import { issueCustomerAuthChallenge } from '@/lib/customerAuthChallenges';
 import { nativeV1ErrorResponse } from '@/lib/contracts/nativeV1Error';
@@ -25,10 +27,8 @@ export async function POST(request: Request) {
     await enforcePersistentRateLimit(`customer-email-change:${customer.id}`, 5, 60 * 60 * 1000);
     const expectedProfileRevision = body.expectedProfileRevision;
     const value = { emailNormalized: email, profileRevision: expectedProfileRevision };
-    const digest = operationDigest({ customerAccountId: customer.id, customerSessionId: customer.sessionId,
-      trustedDeviceId: customer.trustedDeviceId, operationKind: 'customer_email_change', targetIds: [customer.id], value });
     const nonceHash = sha256(body.proof);
-    const pending = await prisma.$transaction(async (tx) => {
+    const pending = await serializableTransaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "CustomerAccount" WHERE "id" = ${customer.id}::uuid FOR UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "CustomerSession" WHERE "id" = ${customer.sessionId}::uuid FOR UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "TrustedDevice" WHERE "id" = ${customer.trustedDeviceId}::uuid FOR UPDATE`;
@@ -39,13 +39,16 @@ export async function POST(request: Request) {
       // lock expression in the FROM subquery and expose a stable scalar column.
       await tx.$queryRaw`SELECT 1::int AS locked FROM (SELECT pg_advisory_xact_lock(hashtext(${email}))) AS address_lock`;
       const now = new Date();
-      const [account, session, device, conflictingAccount] = await Promise.all([
+      const signIn = { sessionId: customer.sessionId, accountId: customer.id, trustedDeviceId: customer.trustedDeviceId };
+      const [account, presentedSession, device, conflictingAccount] = await Promise.all([
         tx.customerAccount.findUnique({ where: { id: customer.id }, select: { id: true, emailNormalized: true, emailVerifiedAt: true, pendingEmailNormalized: true, status: true, securityVersion: true, updatedAt: true } }),
         tx.customerSession.findUnique({ where: { id: customer.sessionId }, select: { id: true, customerAccountId: true, trustedDeviceId: true, refreshTokenHash: true, accessTokenHash: true, accessTokenExpiresAt: true, securityVersion: true, trustedDeviceSessionVersion: true, revokedAt: true, expiresAt: true, absoluteExpiresAt: true } }),
         tx.trustedDevice.findUnique({ where: { id: customer.trustedDeviceId }, select: { id: true, customerAccountId: true, revokedAt: true, sessionVersion: true } }),
         tx.customerAccount.findFirst({ where: { id: { not: customer.id }, OR: [{ emailNormalized: email }, { pendingEmailNormalized: email }] }, select: { id: true } }),
       ]);
-      const credentialCurrent = customer.credentialKind === 'access'
+      const renewed = await renewedSignIn(tx, signIn, now);
+      const session = renewed ?? presentedSession;
+      const credentialCurrent = renewed ? true : customer.credentialKind === 'access'
         ? Boolean(customer.accessTokenHash && session?.accessTokenHash === customer.accessTokenHash && session.accessTokenExpiresAt && session.accessTokenExpiresAt > now)
         : session?.refreshTokenHash === customer.refreshTokenHash;
       if (!account || account.status !== 'ACTIVE' || account.securityVersion !== customer.securityVersion
@@ -63,8 +66,11 @@ export async function POST(request: Request) {
         if (liveChallenge) throw new Stage1AuthError(409, 'email_change_pending', 'A confirmation link is already active for this address');
       }
       if (conflictingAccount) throw new Stage1AuthError(409, 'email_change_unavailable', 'This email address cannot be used for the account');
+      const confirmedSessionId = await confirmationSessionId(tx, { ...signIn, proofHash: nonceHash }, now);
+      const digest = operationDigest({ customerAccountId: customer.id, customerSessionId: confirmedSessionId,
+        trustedDeviceId: customer.trustedDeviceId, operationKind: 'customer_email_change', targetIds: [customer.id], value });
       const consumed = await tx.stepUpAuthorization.updateMany({ where: {
-        nonceHash, customerAccountId: customer.id, customerSessionId: customer.sessionId, trustedDeviceId: customer.trustedDeviceId,
+        nonceHash, customerAccountId: customer.id, customerSessionId: confirmedSessionId, trustedDeviceId: customer.trustedDeviceId,
         homeId: null, membershipId: null, operationKind: 'customer_email_change', targetDigest: targetDigest([customer.id]),
         normalizedValueDigest: digest, policyRevision: account.securityVersion, consumedAt: null, revokedAt: null, expiresAt: { gt: now },
       }, data: { consumedAt: now } });
@@ -73,7 +79,7 @@ export async function POST(request: Request) {
       await tx.auditEvent.create({ data: { actorType: 'CUSTOMER', actorId: customer.id, category: 'SECURITY', action: 'customer_email_change_requested', targetType: 'CustomerAccount', targetId: customer.id,
         metadata: { outcome: 'pending_verification', currentSessionPreserved: true }, purgeAt: new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000) } });
       return { email };
-    }, { isolationLevel: 'Serializable' });
+    });
     const challenge = await issueCustomerAuthChallenge({ accountId: customer.id, email: pending.email, purpose: 'CUSTOMER_EMAIL_CHANGE' });
     const receipt = { schemaVersion: 'dinodia.v1', ok: true, state: 'PENDING', challengeId: challenge.id,
       expiresAt: challenge.expiresAt.toISOString(), emailSubmission: challenge.deliveryStatus };

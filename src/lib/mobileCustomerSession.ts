@@ -4,6 +4,7 @@ import { prisma } from './prisma';
 import { Stage1AuthError } from './stage1Auth';
 import { randomSecret, sha256 } from './stage1Crypto';
 import { currentCustomerPolicy } from './customerPolicy';
+import { serializableTransaction } from './serializableTransaction';
 
 export const MOBILE_ACCESS_LIFETIME_MS = 15 * 60 * 1000;
 export const MOBILE_IDLE_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
@@ -88,7 +89,7 @@ export const MOBILE_REFRESH_RETRY_REVOKE_REASON = 'refresh_token_rotated_retry';
 
 export async function rotateMobileRefreshToken(rawRefreshToken: string) {
   const tokenHash = sha256(rawRefreshToken);
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await serializableTransaction(async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "CustomerSession" WHERE "refreshTokenHash" = ${tokenHash} FOR UPDATE`;
     const prior = await tx.customerSession.findUnique({ where: { refreshTokenHash: tokenHash }, select: {
       id: true, customerAccountId: true, trustedDeviceId: true, sessionFamilyId: true, refreshTokenHash: true,
@@ -138,7 +139,7 @@ export async function rotateMobileRefreshToken(rawRefreshToken: string) {
     }, select: { id: true, expiresAt: true, absoluteExpiresAt: true } });
     await tx.trustedDevice.update({ where: { id: device.id }, data: { lastUsedAt: now } });
     return { accountId: account.id, sessionId: next.id, trustedDeviceId: device.id, expiresAt: next.expiresAt, absoluteExpiresAt: next.absoluteExpiresAt, accessToken, refreshToken, accessTokenExpiresAt, mustChangePassword: account.mustChangePassword };
-  }, { isolationLevel: 'Serializable' });
+  });
   return result;
 }
 

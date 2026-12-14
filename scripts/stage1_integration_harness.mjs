@@ -6466,6 +6466,57 @@ async function tenantMembershipRemovalChecks() {
       sessions: keptSessions, devices: keptDevices, proofConsumed: Boolean(finalProofRow.consumedAt), retry: finalRetry.response.status })})`);
   }
   console.log('[stage6:integration] PASS: actual tenant-access route proves wrong-home/stale-revision zero-effect denial, fresh proof, selected-membership-only removal, other-home preservation, idempotent retry, and that leaving the last Home keeps the account and its sign-in for the no-homes page');
+
+  // The app can renew its sign-in while a confirmed action is on its way (seen live 14 Dec 2026).
+  async function renewSignIn(db, identity, revokeReason = 'refresh_token_rotated') {
+    const now = new Date();
+    const old = await db.customerSession.findUniqueOrThrow({ where: { id: identity.session.id } });
+    await db.customerSession.update({ where: { id: old.id }, data: { revokedAt: now, revokeReason } });
+    if (revokeReason !== 'refresh_token_rotated') return identity.rawSession;
+    const rawSession = `dno-disposable-renewed-${crypto.randomBytes(48).toString('base64url')}`;
+    await db.customerSession.create({ data: { customerAccountId: old.customerAccountId, trustedDeviceId: old.trustedDeviceId,
+      sessionFamilyId: old.sessionFamilyId, refreshTokenHash: sha256(rawSession), securityVersion: old.securityVersion,
+      trustedDeviceSessionVersion: old.trustedDeviceSessionVersion, issuedAt: now, expiresAt: old.expiresAt, absoluteExpiresAt: old.absoluteExpiresAt } });
+    return rawSession;
+  }
+  async function confirmedLeave(name) {
+    const identity = await createTenant(name, [fixture.homeOneId, fixture.homeTwoId]);
+    await acceptConfiguredPolicy(identity);
+    const view = await fetchJson(`${base}/api/v2/homes/${fixture.homeOneId}/tenant/access`, { headers: {
+      cookie: `dinodia_customer_session=${encodeURIComponent(identity.rawSession)}`, 'x-dinodia-home-id': fixture.homeOneId } });
+    if (view.response.status !== 200) fail(`Renewal fixture preview failed (${view.response.status})`);
+    const confirmation = await freshProof(identity, fixture.homeOneId, identity.memberships[0], view.body, false);
+    const body = JSON.stringify({ expectedAccessRevision: view.body.accessRevision, expectedManagementRevision: view.body.homeManagementRevision,
+      confirmFinalAccountDeletion: false, proof: confirmation.proof, idempotencyKey: `tenant-remove-${crypto.randomUUID()}` });
+    const send = (rawSession) => fetchJson(`${base}/api/v2/homes/${fixture.homeOneId}/tenant/access`, { method: 'DELETE',
+      headers: { ...confirmation.headers, cookie: `dinodia_customer_session=${encodeURIComponent(rawSession)}` }, body });
+    const status = async () => (await prisma.homeMembership.findUniqueOrThrow({ where: { id: identity.memberships[0].id } })).status;
+    return { identity, send, status };
+  }
+  async function renewWhileWaiting(name, revokeReason) {
+    const scene = await confirmedLeave(name);
+    let pending;
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "CustomerAccount" WHERE "id" = ${scene.identity.account.id}::uuid FOR UPDATE`;
+      pending = scene.send(scene.identity.rawSession);
+      await sleep(1500);
+      await renewSignIn(tx, scene.identity, revokeReason);
+    }, { timeout: 15_000 });
+    return { result: await pending, membership: await scene.status() };
+  }
+
+  const before200 = await confirmedLeave('renewed-before-send');
+  const sentAfterRenewal = await before200.send(await renewSignIn(prisma, before200.identity));
+  if (sentAfterRenewal.response.status !== 200 || await before200.status() !== 'REMOVED') {
+    fail(`A confirmation made just before renewal was refused (${sentAfterRenewal.response.status}/${sentAfterRenewal.body?.error?.code ?? 'none'})`);
+  }
+  const during = await renewWhileWaiting('renewed-in-flight');
+  if (during.result.response.status !== 200 || during.membership !== 'REMOVED') {
+    fail(`Removal failed when the sign-in renewed mid-request (${during.result.response.status}/${during.result.body?.error?.code ?? 'none'})`);
+  }
+  const signedOut = await renewWhileWaiting('signed-out-in-flight', 'customer_logout');
+  if (signedOut.result.response.status === 200 || signedOut.membership !== 'ACTIVE') fail('Removal continued after the phone signed out mid-request');
+  console.log('[stage6:integration] PASS: leaving a Home survives a sign-in renewal and still stops after sign-out');
 }
 
 async function ownershipTransferChecks(deliveryEnv) {

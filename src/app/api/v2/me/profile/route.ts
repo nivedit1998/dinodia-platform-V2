@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server';
+import { confirmationSessionId, renewedSignIn } from '@/lib/renewedSignIn';
+import { serializableTransaction } from '@/lib/serializableTransaction';
 import { prisma } from '@/lib/prisma';
 import { nativeV1ErrorResponse } from '@/lib/contracts/nativeV1Error';
 import { requireCustomerAccountSession, Stage1AuthError } from '@/lib/stage1Auth';
@@ -48,22 +50,23 @@ export async function PATCH(request: Request) {
     const phoneNumber = typeof body.phoneNumber === 'string' ? body.phoneNumber.trim() || null : null;
     const expectedProfileRevision = body.expectedProfileRevision;
     const operationValue = { displayName, usernameNormalized, phoneNumber, profileRevision: expectedProfileRevision };
-    const digest = operationDigest({ customerAccountId: principal.id, customerSessionId: principal.sessionId,
-      trustedDeviceId: principal.trustedDeviceId, operationKind: 'customer_profile_change', targetIds: [principal.id], value: operationValue });
     const nonceHash = sha256(body.proof);
     let result: ProfileRow;
     try {
-      result = await prisma.$transaction(async (tx) => {
+      result = await serializableTransaction(async (tx) => {
         await tx.$queryRaw`SELECT "id" FROM "CustomerAccount" WHERE "id" = ${principal.id}::uuid FOR UPDATE`;
         await tx.$queryRaw`SELECT "id" FROM "CustomerSession" WHERE "id" = ${principal.sessionId}::uuid FOR UPDATE`;
         await tx.$queryRaw`SELECT "id" FROM "TrustedDevice" WHERE "id" = ${principal.trustedDeviceId}::uuid FOR UPDATE`;
         const now = new Date();
-        const [account, session, device] = await Promise.all([
+        const signIn = { sessionId: principal.sessionId, accountId: principal.id, trustedDeviceId: principal.trustedDeviceId };
+        const [account, presentedSession, device] = await Promise.all([
           tx.customerAccount.findUnique({ where: { id: principal.id }, select: { id: true, displayName: true, username: true, usernameNormalized: true, phoneNumber: true, email: true, emailVerifiedAt: true, status: true, securityVersion: true, updatedAt: true } }),
           tx.customerSession.findUnique({ where: { id: principal.sessionId }, select: { id: true, customerAccountId: true, trustedDeviceId: true, refreshTokenHash: true, accessTokenHash: true, accessTokenExpiresAt: true, securityVersion: true, trustedDeviceSessionVersion: true, revokedAt: true, expiresAt: true, absoluteExpiresAt: true } }),
           tx.trustedDevice.findUnique({ where: { id: principal.trustedDeviceId }, select: { id: true, customerAccountId: true, revokedAt: true, sessionVersion: true } }),
         ]);
-        const credentialCurrent = principal.credentialKind === 'access'
+        const renewed = await renewedSignIn(tx, signIn, now);
+        const session = renewed ?? presentedSession;
+        const credentialCurrent = renewed ? true : principal.credentialKind === 'access'
           ? Boolean(principal.accessTokenHash && session?.accessTokenHash === principal.accessTokenHash && session.accessTokenExpiresAt && session.accessTokenExpiresAt > now)
           : session?.refreshTokenHash === principal.refreshTokenHash;
         if (!account || account.status !== 'ACTIVE' || account.securityVersion !== principal.securityVersion
@@ -74,8 +77,11 @@ export async function PATCH(request: Request) {
           || !device || device.customerAccountId !== principal.id || device.revokedAt || device.sessionVersion !== session.trustedDeviceSessionVersion) {
           throw new Stage1AuthError(409, 'REVISION_CONFLICT', 'Your account profile or sign-in changed. Refresh before saving again.');
         }
+        const confirmedSessionId = await confirmationSessionId(tx, { ...signIn, proofHash: nonceHash }, now);
+        const digest = operationDigest({ customerAccountId: principal.id, customerSessionId: confirmedSessionId,
+          trustedDeviceId: principal.trustedDeviceId, operationKind: 'customer_profile_change', targetIds: [principal.id], value: operationValue });
         const consumed = await tx.stepUpAuthorization.updateMany({ where: {
-          nonceHash, customerAccountId: principal.id, customerSessionId: principal.sessionId, trustedDeviceId: principal.trustedDeviceId,
+          nonceHash, customerAccountId: principal.id, customerSessionId: confirmedSessionId, trustedDeviceId: principal.trustedDeviceId,
           homeId: null, membershipId: null, operationKind: 'customer_profile_change', targetDigest: targetDigest([principal.id]),
           normalizedValueDigest: digest, policyRevision: account.securityVersion, consumedAt: null, revokedAt: null, expiresAt: { gt: now },
         }, data: { consumedAt: now } });
@@ -86,7 +92,7 @@ export async function PATCH(request: Request) {
         await tx.auditEvent.create({ data: { actorType: 'CUSTOMER', actorId: principal.id, category: 'SECURITY', action: 'customer_profile_changed', targetType: 'CustomerAccount', targetId: principal.id,
           metadata: { outcome: 'completed', usernameChanged: account.usernameNormalized !== usernameNormalized, phonePresent: Boolean(phoneNumber) }, purgeAt: new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000) } });
         return updated;
-      }, { isolationLevel: 'Serializable' });
+      });
     } catch (error) {
       if (error && typeof error === 'object' && 'code' in error && String((error as { code?: unknown }).code) === 'P2002') {
         throw new Stage1AuthError(409, 'customer_username_unavailable', 'Choose a username that is not already in use');

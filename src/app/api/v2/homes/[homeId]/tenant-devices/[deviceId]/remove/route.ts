@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { confirmationSessionId, renewedSignIn } from '@/lib/renewedSignIn';
 import { NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { nativeV1ErrorResponse } from '@/lib/contracts/nativeV1Error';
@@ -55,8 +56,10 @@ export async function POST(request: Request, context: { params: Promise<{ homeId
         }
         return { receipt: existing.responseBody as Record<string, unknown>, status: existing.responseStatus };
       }
-      const current = await readTenantDeviceDashboard(tx, { accountId: selected.id, sessionId: selected.sessionId,
-        trustedDeviceId: selected.trustedDeviceId, tokenHash: selected.tokenHash, credentialKind: 'account_access',
+      const signIn = { sessionId: selected.sessionId, accountId: selected.id, trustedDeviceId: selected.trustedDeviceId };
+      const renewed = await renewedSignIn(tx, signIn, now);
+      const current = await readTenantDeviceDashboard(tx, { accountId: selected.id, sessionId: renewed?.id ?? selected.sessionId,
+        trustedDeviceId: selected.trustedDeviceId, tokenHash: renewed?.accessTokenHash ?? selected.tokenHash, credentialKind: 'account_access',
         homeId, membershipId: selected.membershipId, hubInstallationId: selected.hubInstallationId });
       const device = await tx.nativeDevice.findFirst({ where: { id: deviceId, homeId, hubInstallationId: selected.hubInstallationId,
         managementClass: 'TENANT_DEVICE', ownerMembershipId: selected.membershipId, lifecycle: 'INSTALLED',
@@ -66,11 +69,12 @@ export async function POST(request: Request, context: { params: Promise<{ homeId
       if (!device) throw new Stage1AuthError(409, 'REVISION_CONFLICT', 'The device, ownership, current Area or revision changed. Refresh before removal.');
 
       const value = { operation: 'remove_tenant_device', descriptorRevision: device.descriptorRevision };
-      const normalizedValueDigest = operationDigest({ customerAccountId: selected.id, customerSessionId: selected.sessionId,
+      const confirmedSessionId = await confirmationSessionId(tx, { ...signIn, proofHash: sha256(proof) }, now);
+      const normalizedValueDigest = operationDigest({ customerAccountId: selected.id, customerSessionId: confirmedSessionId,
         trustedDeviceId: selected.trustedDeviceId, homeId, membershipId: selected.membershipId,
         hubInstallationId: selected.hubInstallationId, operationKind: OPERATION, targetIds: [device.osDeviceId], value });
       const consumed = await tx.stepUpAuthorization.updateMany({ where: { nonceHash: sha256(proof),
-        customerAccountId: selected.id, customerSessionId: selected.sessionId, trustedDeviceId: selected.trustedDeviceId,
+        customerAccountId: selected.id, customerSessionId: confirmedSessionId, trustedDeviceId: selected.trustedDeviceId,
         homeId, membershipId: selected.membershipId, operationKind: OPERATION,
         targetDigest: targetDigest([device.osDeviceId]), normalizedValueDigest, policyRevision: selected.policyRevision,
         consumedAt: null, revokedAt: null, expiresAt: { gt: now } }, data: { consumedAt: now } });
