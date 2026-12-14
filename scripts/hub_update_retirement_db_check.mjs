@@ -364,9 +364,10 @@ try {
   // The explicit override widens the release; it never clears the original Hub.
   assert.deepEqual((await call(waveOverride.POST, { releaseId: R1, waveId: 'r-a', reason: 'synthetic reason for this check' })).slice(0, 2), [200, null]);
   assert.deepEqual(await startWave(envelope(['PI-ROUTE-B'], 'r-b', 31, R1)), [201, null]);
+  assert.deepEqual(await startWave(envelope(['PI-ROUTE-A'], 'r-a-retry', 32, R1)), [409, 'hub_update_wave_previous_not_confirmed'], 'the second Hub is now unproven too');
+  await call(waveAction.POST, { releaseId: R1, waveId: 'r-b', action: 'revoke' }); // never delivered, so it gates nothing
   assert.deepEqual(await startWave(envelope(['PI-ROUTE-A'], 'r-a-retry', 32, R1)), [409, 'hub_update_wave_target_hub_activation_unresolved']);
   step('audited override', 'the second Hub may start; the original Hub stays blocked');
-  await call(waveAction.POST, { releaseId: R1, waveId: 'r-b', action: 'revoke' });
   assert.equal((await lifecycle.recordRestObservation(db, hubs['PI-ROUTE-A'], reading(await later('PI-ROUTE-A', 'r-a')))).proven, 1);
   assert.deepEqual(await startWave(envelope(['PI-ROUTE-A'], 'r-a-retry', 32, R1)), [201, null]);
   step('legitimate retry on the original Hub after valid evidence');
