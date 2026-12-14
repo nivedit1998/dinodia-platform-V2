@@ -88,9 +88,9 @@ const STATE_NOTE: Partial<Record<Wave["state"], string>> = {
   AWAITING_CONFIRMATION: "A Hub was sent an install approval and has not reported the result. It may be installing, so no new update can start for it until it does.",
 };
 
-// What Pause and Stop cannot do. The limits are the Hub updater's: an approval must be acted on within
-// 20 seconds; the signed expiry, install window and 10-minute bound apply up to the switch, not after it.
-const CANNOT_INTERRUPT = "This does not call back an approval a Hub received in the last 20 seconds, or interrupt a Hub that has started installing: its app can be offline for several minutes. Before switching to the new version it gives up if the signed offer expires, the install window closes or preparation takes more than 10 minutes. After switching, its health checks and any rollback run to the end, even past the window.";
+// What Pause and Stop do and do not do. The limits are the Hub updater's: the signed expiry, install window
+// and 10-minute preparation bound apply up to the switch, not after it.
+const CANNOT_INTERRUPT = "Pause or Stop prevents new install approvals. A Hub that already began installing can still switch before the signed offer and install window close, provided preparation finishes within 10 minutes. Health checks and rollback can continue after the window.";
 
 type PendingAction = { releaseId: string; waveId: string; action: "pause" | "resume" | "revoke" };
 
@@ -197,8 +197,8 @@ export default function HubUpdatesPanel({ standalone = false }: { standalone?: b
   const confirmRequest: ConfirmRequest | null = pending ? {
     title: pending.action === "revoke" ? "Stop this wave?" : pending.action === "pause" ? "Pause this wave?" : "Resume this wave?",
     body: pending.action === "revoke"
-      ? <>No Hub is sent another install approval for this wave. {CANNOT_INTERRUPT} Stopping cannot be undone; a new signed wave is needed to try again.</>
-      : pending.action === "pause" ? <>Hubs in wave <strong>{pending.waveId}</strong> are sent no further install approval. {CANNOT_INTERRUPT} {isCxo ? "You can resume it" : "The CXO can resume it"} while the signed offer is still valid.</>
+      ? <>{CANNOT_INTERRUPT} Stopping cannot be undone; a new signed wave is needed to try again.</>
+      : pending.action === "pause" ? <>{CANNOT_INTERRUPT} {isCxo ? "You can resume wave" : "The CXO can resume wave"} <strong>{pending.waveId}</strong> while the signed offer is still valid.</>
         : <>Hubs in wave <strong>{pending.waveId}</strong> will receive the offer again and install inside the signed window.</>,
     confirmLabel: pending.action === "revoke" ? "Stop wave" : pending.action === "pause" ? "Pause wave" : "Resume wave",
     destructive: pending.action === "revoke",
