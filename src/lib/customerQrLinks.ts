@@ -1,4 +1,4 @@
-const customerQrOrigin = "https://dinodia-platform-v2.vercel.app";
+const customerQrOrigin = "https://app.dinodiasmartliving.com";
 
 const customerReference = /^(?:dno_room_[A-Za-z0-9_-]{40,64}|dno_home_[A-Za-z0-9_-]{40,64}|DNO-HOME-[A-Za-z0-9_-]{32,64})$/;
 

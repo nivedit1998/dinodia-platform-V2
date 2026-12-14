@@ -93,7 +93,7 @@ test('customer QR links preserve existing room and Home codes in the URL fragmen
   const { customerQrLink, readCustomerQrFragment } = load('customerQrLinks');
   for (const reference of ['dno_room_' + 'r'.repeat(43), 'dno_home_' + 'h'.repeat(43), 'DNO-HOME-' + 'H'.repeat(43)]) {
     const url = new URL(customerQrLink(reference));
-    assert.equal(url.origin, 'https://dinodia-platform-v2.vercel.app');
+    assert.equal(url.origin, 'https://app.dinodiasmartliving.com');
     assert.equal(url.pathname, '/app/qr');
     assert.equal(url.search, '');
     assert.equal(readCustomerQrFragment(url.hash), reference);

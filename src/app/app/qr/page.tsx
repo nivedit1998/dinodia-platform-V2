@@ -10,7 +10,11 @@ export default function CustomerQRPage() {
       <h1>Open Dinodia</h1>
       <OpenCustomerQR />
       {download ? <p><a href={download} rel="noreferrer">Get the Dinodia app</a></p>
-        : <p>Need the app? Ask the person who gave you this code for access to the current Dinodia app.</p>}
+        : <>
+          <p>Dinodia V2 is currently available by TestFlight invitation. Open your invitation on this iPhone or iPad to install Dinodia.</p>
+          <p><a href="https://apps.apple.com/app/testflight/id899247664" rel="noreferrer">Get TestFlight</a></p>
+          <p>If you haven’t received an invitation, ask the person who gave you the QR code.</p>
+        </>}
       <p>After installing Dinodia, scan the QR code again to continue.</p>
     </main>
   );
