@@ -252,7 +252,7 @@ export async function POST(request: Request) {
           || Object.hasOwn(body, 'operationKind') && body.operationKind !== ownerOperationKind
           || registerExisting && !Object.hasOwn(body, 'operationKind')
           || registerExisting && (body.targetOsDeviceId !== owner.targetOsDeviceId || body.targetIdentityHash !== owner.targetIdentityHash)) fail(400, 'commissioning_transition_invalid', 'The commissioning state change is invalid');
-        if (state === 'ADVERTISING' && row.state === 'ADVERTISING' && protocol === 'MATTER_THREAD' && !registerExisting
+        if (state === 'ADVERTISING' && row.state === 'ADVERTISING' && protocol === 'MATTER_THREAD' && row.protocol === protocol && !registerExisting
           && !row.closedAt && row.expiresAt > new Date() && !optional.some((key) => Object.hasOwn(body, key))
           && (row.revision === body.expectedRevision || row.revision === Number(body.expectedRevision) + 1)) {
           assertCommissioningProtocolEnabled(hub, protocol, isStaff, 'PAIR_NEW');
