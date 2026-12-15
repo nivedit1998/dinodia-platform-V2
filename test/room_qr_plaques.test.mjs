@@ -104,11 +104,7 @@ test('customer QR links preserve existing room and Home codes in the URL fragmen
   assert.equal(readCustomerQrFragment('#code=' + 'dno_room_' + 'x'.repeat(43) + '&extra=value'), null);
 });
 
-test('QR download buttons accept Apple distribution links only', () => {
-  const { customerAppDownloadLink } = load('customerQrLinks');
-  assert.equal(customerAppDownloadLink('https://testflight.apple.com/join/Ab123'), 'https://testflight.apple.com/join/Ab123');
-  assert.equal(customerAppDownloadLink('https://apps.apple.com/gb/app/id6824934386'), 'https://apps.apple.com/gb/app/id6824934386');
-  for (const value of [undefined, 'https://testflight.apple.com.evil.example/join/Ab123', 'https://testflight.apple.com/join/Ab123?extra=1', 'javascript:alert(1)', 'https://apps.apple.com/gb/app/id6757832245']) {
-    assert.equal(customerAppDownloadLink(value), null);
-  }
+test('customer QR download uses the approved public App Store record', () => {
+  const { customerAppStoreURL } = load('customerQrLinks');
+  assert.equal(customerAppStoreURL, 'https://apps.apple.com/app/id6757832245');
 });

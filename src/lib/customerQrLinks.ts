@@ -13,12 +13,4 @@ export function readCustomerQrFragment(fragment: string): string | null {
   return match && customerReference.test(match[1]) ? match[1] : null;
 }
 
-export function customerAppDownloadLink(value: string | undefined): string | null {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    if (url.origin === "https://apps.apple.com" && !url.username && !url.password && /^\/(?:[a-z]{2}\/)?app\/(?:[a-z0-9-]+\/)?id6824934386$/i.test(url.pathname) && !url.search && !url.hash) return url.href;
-    if (url.origin === "https://testflight.apple.com" && !url.username && !url.password && /^\/join\/[A-Za-z0-9]+$/.test(url.pathname) && !url.search && !url.hash) return url.href;
-  } catch { return null; }
-  return null;
-}
+export const customerAppStoreURL = "https://apps.apple.com/app/id6757832245";
