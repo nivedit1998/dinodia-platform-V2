@@ -527,3 +527,33 @@ export async function decideHomeRoomAccessRequest(input: { requestId: string; ho
   }
   return outcome.receipt;
 }
+
+/** Resolve a navigation target only within the signed-in customer's current access. */
+export async function resolveSignedInCustomerRoomQr(reference: string, customer: CustomerAccountSessionPrincipal) {
+  return prisma.$transaction(async (tx) => {
+    await lockAndRevalidateAccountSession(tx, customer);
+    const qr = await resolveRoomQr(reference, tx);
+    if (qr.status !== 'ACTIVE' || qr.area.status !== 'ACTIVE') {
+      throw new Stage1AuthError(410, 'TOKEN_EXPIRED', 'This Room QR has been replaced or disabled');
+    }
+    const requestAccess = { destination: 'REQUEST_ACCESS' } as const;
+    if (qr.area.home.lifecycle !== 'ACTIVE' || qr.area.home.installationStatus !== 'COMPLETE') return requestAccess;
+    const homeId = qr.area.homeId;
+    const areaId = qr.areaId;
+    const membership = await tx.homeMembership.findUnique({
+      where: { customerAccountId_homeId: { customerAccountId: customer.id, homeId } },
+      select: { id: true, role: true, status: true },
+    });
+    if (membership?.status !== 'ACTIVE') return requestAccess;
+    if (membership.role === 'TENANT') {
+      const grant = await tx.tenantAreaGrant.findFirst({
+        where: { membershipId: membership.id, homeId, areaId, revokedAt: null },
+        select: { id: true },
+      });
+      if (!grant) return requestAccess;
+    } else if (membership.role !== 'OWNER') {
+      return requestAccess;
+    }
+    return { destination: 'OPEN_ROOM', homeId, areaId, membershipId: membership.id, role: membership.role } as const;
+  }, { isolationLevel: 'RepeatableRead' });
+}
