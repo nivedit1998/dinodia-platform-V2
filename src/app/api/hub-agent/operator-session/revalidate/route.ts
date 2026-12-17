@@ -1,3 +1,4 @@
+import { isCurrentFirstInstallation } from '@/lib/nativeInstallationSyncMode';
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { authErrorResponse, Stage1AuthError } from '@/lib/stage1Auth';
@@ -29,7 +30,7 @@ export async function POST(request: Request) {
       prisma.companyEmployeeAccount.findUnique({ where: { id: handoff.employeeId }, select: { id: true, status: true } }),
       prisma.employeeSession.findUnique({ where: { id: employeeSessionId }, select: { id: true, employeeId: true, status: true, revokedAt: true, createdAt: true, expiresAt: true } }),
       prisma.companyOperationalWorkItem.findUnique({ where: { id: handoff.workflowId }, select: { id: true, kind: true, assignedEmployeeId: true, homeId: true, hubInstallationId: true, certifiedSerialNumber: true, state: true, workRevision: true, permanentInstallationRequestId: true } }),
-      prisma.hubInstallation.findUnique({ where: { id: handoff.hubInstallationId }, select: { id: true, homeId: true, state: true, serialNumberSnapshot: true, manufacturingIdentity: { select: { identityGeneration: true, status: true } } } }),
+      prisma.hubInstallation.findUnique({ where: { id: handoff.hubInstallationId }, select: { id: true, homeId: true, state: true, lifecycleStatus: true, serialNumberSnapshot: true, manufacturingIdentity: { select: { identityGeneration: true, status: true } } } }),
       credentialVersion > 0 ? prisma.hubCredentialVersion.findFirst({ where: { hubInstallationId: handoff.hubInstallationId, purpose: 'operator-credential', version: credentialVersion }, select: { state: true, revokedReason: true } }) : Promise.resolve(null),
     ]);
     const operatorIssuedAt = Number(scope.operatorIssuedAt);
@@ -60,7 +61,17 @@ export async function POST(request: Request) {
       if (!currentRequest || !areas.length) throw new Stage1AuthError(401, 'operator_installation_scope_changed', 'The assigned original Area is no longer active');
       currentAreaOptions = areas.map((area) => ({ id: area.id, name: area.originalName }));
     }
-    if (!installation || installation.state !== 'ACTIVE' || installation.homeId !== handoff.homeId || installation.serialNumberSnapshot !== hub.identity.serialNumber || installation.manufacturingIdentity?.status !== 'ACTIVE' || installation.manufacturingIdentity.identityGeneration !== hub.identity.identityGeneration || String(scope.serialNumber ?? '') !== hub.identity.serialNumber || Number(scope.identityGeneration) !== Number(hub.identity.identityGeneration)) throw new Stage1AuthError(401, 'operator_hub_replaced', 'The paired hub identity or installation is no longer active');
+    let localFirstInstall = false;
+    if (installation?.state === 'PROVISIONED' && !permanentInstallation && scope.accessMode === 'local'
+      && work.kind === 'INITIAL_HUB_INSTALLATION' && ['IN_PROGRESS', 'REOPENED'].includes(work.state)) {
+      const [home, activeMembers] = await Promise.all([
+        prisma.home.findUnique({ where: { id: handoff.homeId },
+          select: { lifecycle: true, installationStatus: true, activeHubInstallationId: true } }),
+        prisma.homeMembership.count({ where: { homeId: handoff.homeId, status: 'ACTIVE' } }),
+      ]);
+      localFirstInstall = Boolean(home && activeMembers === 0 && isCurrentFirstInstallation(home, installation));
+    }
+    if (!installation || (installation.state !== 'ACTIVE' && !localFirstInstall) || installation.homeId !== handoff.homeId || installation.serialNumberSnapshot !== hub.identity.serialNumber || installation.manufacturingIdentity?.status !== 'ACTIVE' || installation.manufacturingIdentity.identityGeneration !== hub.identity.identityGeneration || String(scope.serialNumber ?? '') !== hub.identity.serialNumber || Number(scope.identityGeneration) !== Number(hub.identity.identityGeneration)) throw new Stage1AuthError(401, 'operator_hub_replaced', 'The paired hub identity or installation is no longer active');
     if (credential?.revokedReason === 'emergency_operator_revocation') throw new Stage1AuthError(401, 'operator_credential_emergency_revoked', 'Operator access was emergency-revoked');
     // The hub has already proved its enrolled machine identity and this grant
     // was re-bound to that exact installation/Home above. Return those current

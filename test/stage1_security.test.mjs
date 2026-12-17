@@ -1197,3 +1197,58 @@ test('completion commits against the exact saved-claim Home and leaves the claim
   assert.equal(hub.state, 'ACTIVE');
   assert.equal(completedWork, 'COMPLETED');
 });
+
+test('only the assigned local installer can revalidate a provisioned first Home session', async () => {
+  const now = 1_800_000_000_000;
+  const installation = {
+    id: 'hub-002', homeId: 'home-002', state: 'PROVISIONED', lifecycleStatus: 'ACTIVE',
+    serialNumberSnapshot: 'din-home-002', manufacturingIdentity: { identityGeneration: 1, status: 'ACTIVE' },
+  };
+  const home = { lifecycle: 'PENDING_INSTALLATION', installationStatus: 'IN_PROGRESS', activeHubInstallationId: installation.id };
+  const work = {
+    id: 'work-002', kind: 'INITIAL_HUB_INSTALLATION', assignedEmployeeId: 'installer', homeId: installation.homeId,
+    hubInstallationId: installation.id, certifiedSerialNumber: installation.serialNumberSnapshot, state: 'IN_PROGRESS', workRevision: 1,
+  };
+  const handoff = {
+    id: '00000000-0000-4000-8000-000000000002', employeeId: work.assignedEmployeeId, workflowId: work.id,
+    homeId: installation.homeId, hubInstallationId: installation.id, createdAt: new Date(now - 1_000), consumedAt: new Date(now - 500),
+    scope: { accessMode: 'local', scopes: ['os:admin'], employeeSessionId: 'session', workRevision: 1,
+      operatorJti: 'test_operator_jti', credentialVersion: 1, identityGeneration: 1, serialNumber: installation.serialNumberSnapshot,
+      operatorIssuedAt: now - 1_000, operatorExpiresAt: now - 1_000 + 1_800_000 },
+  };
+  let activeMembers = 0;
+  const prisma = {
+    operatorHandoff: { findUnique: async () => handoff },
+    companyEmployeeAccount: { findUnique: async () => ({ id: handoff.employeeId, status: 'ACTIVE' }) },
+    employeeSession: { findUnique: async () => ({
+      employeeId: handoff.employeeId, status: 'ACTIVE', createdAt: new Date(now - 5_000), expiresAt: new Date(now + 5_000),
+    }) },
+    companyOperationalWorkItem: { findUnique: async () => work },
+    hubInstallation: { findUnique: async () => installation },
+    hubCredentialVersion: { findFirst: async () => ({}) },
+    home: { findUnique: async () => home },
+    homeMembership: { count: async () => activeMembers },
+  };
+  class Stage1AuthError extends Error { constructor(status, code) { super(code); this.status = status; } }
+  const route = loadTypeScriptModule('src/app/api/hub-agent/operator-session/revalidate/route.ts', {
+    'next/server': { NextResponse: Response },
+    '@/lib/prisma': { prisma },
+    '@/lib/stage1Auth': { Stage1AuthError, authErrorResponse: (error) => new Response(error.message, { status: error.status ?? 500 }) },
+    '@/lib/stage1HubAuth': { authenticateHub: async () => ({ installation, identity: { serialNumber: installation.serialNumberSnapshot, identityGeneration: 1 },
+      body: { handoffId: handoff.id, jti: handoff.scope.operatorJti, credentialVersion: 1 } }) },
+    '@/lib/stage1SessionPolicy': { EMPLOYEE_SESSION_SECONDS: 86_400, stage1NowMs: () => now },
+    '@/lib/nativeInstallationSyncMode': loadTypeScriptModule('src/lib/nativeInstallationSyncMode.ts'),
+  });
+  const call = () => route.POST(new Request('https://platform.test/revalidate', {
+    method: 'POST', headers: { 'x-dinodia-machine-version': '1' }, body: '{}',
+  }));
+  assert.equal((await call()).status, 200);
+  handoff.scope.accessMode = 'secure';
+  assert.equal((await call()).status, 401);
+  handoff.scope.accessMode = 'local';
+  activeMembers = 1;
+  assert.equal((await call()).status, 401);
+  activeMembers = 0;
+  work.state = 'COMPLETE';
+  assert.equal((await call()).status, 401);
+});
