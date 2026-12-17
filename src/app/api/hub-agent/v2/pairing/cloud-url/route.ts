@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { canBindFirstInstallTunnel } from '@/lib/firstInstallTunnel';
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { authErrorResponse, Stage1AuthError } from '@/lib/stage1Auth';
@@ -90,17 +91,22 @@ export async function POST(request: Request) {
       throw new Stage1AuthError(502, 'cloudflare_remote_verification_failed', 'The CloudURL did not prove the registered hub identity');
     }
     await prisma.$transaction(async (tx) => {
+      const firstBinding = !hub.installation.cloudflareTunnelId;
+      if (firstBinding && !await canBindFirstInstallTunnel(tx, {
+        installationId: hub.installation.id, homeId: hub.installation.homeId,
+        identityId: hub.identity.id, reservationToken,
+      })) throw new Stage1AuthError(409, 'cloudflare_first_install_denied', 'The installation is no longer eligible to bind its first tunnel');
       const confirmed = await tx.cloudUrlVerification.updateMany({ where: { id: verification.id, challengeHash, status: 'PENDING', expiresAt: { gt: new Date() } }, data: { status: 'VERIFIED', verifiedAt: new Date(), signedResponseDigest: sha256(JSON.stringify(signed)) } });
       if (confirmed.count !== 1) throw new Stage1AuthError(409, 'cloudflare_challenge_replaced', 'The CloudURL verification challenge expired or was superseded');
       const attached = await tx.hubInstallation.updateMany({
         where: { id: hub.installation.id, manufacturingIdentityId: hub.identity.id,
           reservedHostname: hostname, reservedTunnelName: expectedTunnelName, cloudflareReservationToken: reservationToken,
-          OR: [{ cloudflareTunnelId: null }, { cloudflareTunnelId: tunnelId }] },
+          cloudflareTunnelId: firstBinding ? null : tunnelId },
         data: { cloudUrl, cloudflareTunnelId: tunnelId, cloudflareTunnelName: tunnelName,
           cloudUrlVerifiedAt: new Date(), remoteVerificationAt: new Date() },
       });
       if (attached.count !== 1) throw new Stage1AuthError(409, 'cloudflare_reservation_changed', 'The installation tunnel changed during verification');
-    });
+    }, { isolationLevel: 'Serializable' });
     return NextResponse.json({ ok: true, verified: true, verificationId: verification.id, cloudUrl, hostname }, { headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' } });
   } catch (error) { return authErrorResponse(error); }
 }

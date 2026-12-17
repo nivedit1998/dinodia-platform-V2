@@ -35,7 +35,8 @@ export function resolveNativeInstallationSyncMode(input: {
   const now = input.now ?? new Date();
   if (input.hubState === 'ACTIVE' && input.hubLifecycleStatus === 'ACTIVE' && input.activeHubInstallationId === input.hubId
     && input.installationStatus === 'COMPLETE'
-    && ['PENDING_INSTALLATION', 'ACTIVE'].includes(input.homeLifecycle)) return 'ACTIVE';
+    && (input.homeLifecycle === 'ACTIVE' || (input.homeLifecycle === 'PENDING_INSTALLATION'
+      && input.activeMembershipCount > 0))) return 'ACTIVE';
 
   // Full-Home deregistration has removed every customer relationship. The Hub may only refresh its (now empty)
   // customer configuration, report liveness and acknowledge the cleanup generation: no telemetry, inventory,
@@ -53,7 +54,7 @@ export function resolveNativeInstallationSyncMode(input: {
   // inventory, telemetry, or device-event synchronization.
   if (input.hubState === 'ACTIVE' && input.hubLifecycleStatus === 'ACTIVE'
     && input.activeHubInstallationId === input.hubId && input.installationStatus === 'COMPLETE'
-    && ['CLAIMABLE', 'CLAIM_RESERVED'].includes(input.homeLifecycle)
+    && ['CLAIMABLE', 'CLAIM_RESERVED', 'PENDING_INSTALLATION'].includes(input.homeLifecycle)
     && input.activeMembershipCount === 0 && verified) return 'INSTALLATION_BOOTSTRAP';
 
   if (isCurrentFirstInstallation({ lifecycle: input.homeLifecycle, installationStatus: input.installationStatus,

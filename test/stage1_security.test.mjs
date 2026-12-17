@@ -1004,7 +1004,7 @@ test('R11 CloudURL route issues a fresh signed challenge and rejects a replayed 
     hubInstallation: {
       update: async ({ data }) => { hubUpdates.push(data); return data; },
       updateMany: async ({ where, data }) => {
-        if (!where.OR.some((candidate) => candidate.cloudflareTunnelId === boundTunnelId)) return { count: 0 };
+        if (where.cloudflareTunnelId !== boundTunnelId) return { count: 0 };
         boundTunnelId = data.cloudflareTunnelId;
         hubUpdates.push(data);
         return { count: 1 };
@@ -1035,9 +1035,11 @@ test('R11 CloudURL route issues a fresh signed challenge and rejects a replayed 
     previousSignedResponse = { ok: true, ...signedBody, hubSignature: crypto.sign(null, Buffer.from(hubAuth.canonicalCloudUrlChallenge(signedBody)), privateKey).toString('base64url') };
     return new Response(JSON.stringify(previousSignedResponse), { status: 200, headers: { 'content-type': 'application/json' } });
   };
+  let firstInstallAllowed = true;
   const route = loadTypeScriptModule('src/app/api/hub-agent/v2/pairing/cloud-url/route.ts', {
     'next/server': { NextResponse: { json: (body, init = {}) => new Response(JSON.stringify(body), { ...init, headers: { 'content-type': 'application/json', ...(init.headers || {}) } }) } },
     '@/lib/prisma': { prisma },
+    '@/lib/firstInstallTunnel': { canBindFirstInstallTunnel: async () => firstInstallAllowed },
     '@/lib/stage1Auth': { authErrorResponse, Stage1AuthError },
     '@/lib/stage1HubAuth': { authenticateHub: async (_request, _raw) => ({ installation, identity, body: JSON.parse(_raw) }), canonicalCloudUrlChallenge: hubAuth.canonicalCloudUrlChallenge, canonicalCloudUrlUnsignedBody: hubAuth.canonicalCloudUrlUnsignedBody },
     '@/lib/stage1Crypto': { randomSecret: (bytes = 32) => crypto.randomBytes(bytes).toString('base64url'), sha256 },
@@ -1068,9 +1070,16 @@ test('R11 CloudURL route issues a fresh signed challenge and rejects a replayed 
     replayPreviousResponse = false;
     installation.cloudflareTunnelId = null;
     boundTunnelId = null;
+    firstInstallAllowed = false;
+    const denied = await call(true);
+    assert.equal(denied.status, 409);
+    assert.equal((await denied.json()).errorCode, 'cloudflare_first_install_denied');
+    assert.equal(boundTunnelId, null);
+    firstInstallAllowed = true;
     const initial = await call(true);
     assert.equal(initial.status, 200);
     assert.equal(boundTunnelId, requestedTunnelId, 'a signed first-install response binds the reserved tunnel');
+    installation.cloudflareTunnelId = requestedTunnelId;
     boundTunnelId = 'concurrently-bound-tunnel';
     const conflict = await call(true);
     assert.equal(conflict.status, 409);
@@ -1119,7 +1128,7 @@ test('first-install reservation is offered only to a current ownerless assigned 
   const route = loadTypeScriptModule('src/app/api/hub-agent/v2/pairing/reservation/route.ts', {
     'next/server': { NextResponse: Response },
     '@/lib/prisma': { prisma: { $transaction: (fn) => fn(tx) } },
-    '@/lib/nativeInstallationSyncMode': modes,
+    '@/lib/firstInstallTunnel': loadTypeScriptModule('src/lib/firstInstallTunnel.ts', { '@/lib/nativeInstallationSyncMode': modes }),
     '@/lib/stage1HubAuth': { authenticateHub: async () => ({ installation, identity: { id: 'identity-002' } }) },
     '@/lib/stage1Auth': { authErrorResponse: (error) => { throw error; } },
   });
