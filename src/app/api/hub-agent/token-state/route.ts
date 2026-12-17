@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { prisma } from '@/lib/prisma';
 import { authErrorResponse } from '@/lib/stage1Auth';
 import { authenticateHub } from '@/lib/stage1HubAuth';
-import { resolveNativeInstallationSyncMode } from '@/lib/nativeInstallationSyncMode';
+import { isCurrentFirstInstallation, resolveNativeInstallationSyncMode } from '@/lib/nativeInstallationSyncMode';
 import { recordUniversalAnalyticsCompatibility, universalAnalyticsEnabled } from '@/lib/universalAnalyticsCompatibility';
 import { otaOffersEnabled, selectOfferForHub } from '@/lib/hubUpdateOffers';
 import { recordRestObservation } from '@/lib/hubUpdateLifecycle';
@@ -62,7 +62,7 @@ export async function POST(request: Request) {
     const offlineRows = await prisma.offlineMembershipAuthorisation.findMany({ where: { hubInstallationId: hub.installation.id }, select: { id: true, trustedDeviceId: true, membershipId: true, homeId: true, hubInstallationId: true, publicKey: true, areaIds: true, scopes: true, policyRevision: true, issuedAt: true, revokedAt: true, revokeReason: true } });
     const homeAreas = await prisma.area.findMany({ where: { homeId: hub.installation.homeId, status: 'ACTIVE' }, orderBy: [{ id: 'asc' }], select: { id: true, osAreaId: true } });
     const [syncInstallation, syncHome, openAssignedInstallationWorkCount, activeMembershipCount] = await Promise.all([
-      prisma.hubInstallation.findUnique({ where: { id: hub.installation.id }, select: { id: true, state: true, lifecycleStatus: true, cleanupState: true, cleanupGeneration: true, cloudUrlVerifiedAt: true, remoteVerificationAt: true, syncStreamId: true, syncAcceptedSequence: true, cloudConfigurationRevision: true, acknowledgedCloudRevision: true } }),
+      prisma.hubInstallation.findUnique({ where: { id: hub.installation.id }, select: { id: true, state: true, lifecycleStatus: true, cleanupState: true, cleanupGeneration: true, cloudflareReservationToken: true, cloudflareTunnelId: true, cloudUrlVerifiedAt: true, remoteVerificationAt: true, syncStreamId: true, syncAcceptedSequence: true, cloudConfigurationRevision: true, acknowledgedCloudRevision: true } }),
       prisma.home.findUnique({ where: { id: hub.installation.homeId }, select: { id: true, lifecycle: true, installationStatus: true, activeHubInstallationId: true } }),
       prisma.companyOperationalWorkItem.count({ where: {
         homeId: hub.installation.homeId, hubInstallationId: hub.installation.id, kind: 'INITIAL_HUB_INSTALLATION',
@@ -82,6 +82,10 @@ export async function POST(request: Request) {
       : 'UNAVAILABLE';
     // A Hub that has not declared cleanup support keeps today's behaviour (no sync authority).
     const installationSyncMode = resolvedSyncMode === 'FULL_HOME_CLEANUP' && !cleanupCapable ? 'UNAVAILABLE' : resolvedSyncMode;
+    const installationEndpointBootstrapAllowed = Boolean(syncInstallation && syncHome
+      && isCurrentFirstInstallation(syncHome, syncInstallation)
+      && syncInstallation.cloudflareReservationToken && !syncInstallation.cloudflareTunnelId
+      && openAssignedInstallationWorkCount === 1 && activeMembershipCount === 0);
     const homeCleanup = installationSyncMode === 'FULL_HOME_CLEANUP' && syncInstallation
       ? { generation: syncInstallation.cleanupGeneration, state: syncInstallation.cleanupState } : undefined;
     const areaBindings = homeAreas.map((area) => ({ areaId: area.id, hubAreaId: area.osAreaId }));
@@ -97,6 +101,6 @@ export async function POST(request: Request) {
     if (reading) await recordRestObservation(prisma, hub.installation.id, reading).catch(() => undefined);
     const updateObservationStamp = otaOffersEnabled() ? issueObservationStamp(hub.installation.id, now) : null;
     const updateOffer = otaOffersEnabled() ? await selectOfferForHub(prisma, { id: hub.installation.id }, now).catch(() => null) : null;
-    return NextResponse.json({ ok: true, ...(updateOffer ? { updateOffer } : {}), ...(updateObservationStamp ? { updateObservationStamp } : {}), hubInstallId: hub.installation.id, homeId: hub.installation.homeId, latestVersion: latest._max.version ?? 0, operatorCredentialDelivery: delivery, operatorCredentialStates, offlineAuthorisations, areaBindings, policyRevision: hub.installation.accessPolicyRevision, installationSyncMode, ...(homeCleanup ? { homeCleanup } : {}), syncStreamId: syncInstallation?.syncStreamId ?? null, syncAcceptedSequence: Number(syncInstallation?.syncAcceptedSequence ?? 0), cloudConfigurationRevision: Number(syncInstallation?.cloudConfigurationRevision ?? 0), acknowledgedCloudRevision: Number(syncInstallation?.acknowledgedCloudRevision ?? 0) }, { headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' } });
+    return NextResponse.json({ ok: true, ...(updateOffer ? { updateOffer } : {}), ...(updateObservationStamp ? { updateObservationStamp } : {}), hubInstallId: hub.installation.id, homeId: hub.installation.homeId, latestVersion: latest._max.version ?? 0, operatorCredentialDelivery: delivery, operatorCredentialStates, offlineAuthorisations, areaBindings, policyRevision: hub.installation.accessPolicyRevision, installationSyncMode, ...(installationEndpointBootstrapAllowed ? { installationEndpointBootstrapAllowed: true } : {}), ...(homeCleanup ? { homeCleanup } : {}), syncStreamId: syncInstallation?.syncStreamId ?? null, syncAcceptedSequence: Number(syncInstallation?.syncAcceptedSequence ?? 0), cloudConfigurationRevision: Number(syncInstallation?.cloudConfigurationRevision ?? 0), acknowledgedCloudRevision: Number(syncInstallation?.acknowledgedCloudRevision ?? 0) }, { headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' } });
   } catch (error) { return authErrorResponse(error); }
 }

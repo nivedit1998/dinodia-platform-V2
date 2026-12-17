@@ -92,7 +92,14 @@ export async function POST(request: Request) {
     await prisma.$transaction(async (tx) => {
       const confirmed = await tx.cloudUrlVerification.updateMany({ where: { id: verification.id, challengeHash, status: 'PENDING', expiresAt: { gt: new Date() } }, data: { status: 'VERIFIED', verifiedAt: new Date(), signedResponseDigest: sha256(JSON.stringify(signed)) } });
       if (confirmed.count !== 1) throw new Stage1AuthError(409, 'cloudflare_challenge_replaced', 'The CloudURL verification challenge expired or was superseded');
-      await tx.hubInstallation.update({ where: { id: hub.installation.id }, data: { cloudUrl, cloudflareTunnelId: tunnelId, cloudflareTunnelName: tunnelName, reservedHostname: hostname, reservedTunnelName: expectedTunnelName, cloudUrlVerifiedAt: new Date(), remoteVerificationAt: new Date() } });
+      const attached = await tx.hubInstallation.updateMany({
+        where: { id: hub.installation.id, manufacturingIdentityId: hub.identity.id,
+          reservedHostname: hostname, reservedTunnelName: expectedTunnelName, cloudflareReservationToken: reservationToken,
+          OR: [{ cloudflareTunnelId: null }, { cloudflareTunnelId: tunnelId }] },
+        data: { cloudUrl, cloudflareTunnelId: tunnelId, cloudflareTunnelName: tunnelName,
+          cloudUrlVerifiedAt: new Date(), remoteVerificationAt: new Date() },
+      });
+      if (attached.count !== 1) throw new Stage1AuthError(409, 'cloudflare_reservation_changed', 'The installation tunnel changed during verification');
     });
     return NextResponse.json({ ok: true, verified: true, verificationId: verification.id, cloudUrl, hostname }, { headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' } });
   } catch (error) { return authErrorResponse(error); }

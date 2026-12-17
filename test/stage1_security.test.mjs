@@ -988,6 +988,8 @@ test('R11 CloudURL route issues a fresh signed challenge and rejects a replayed 
   const installation = { id: 'installation-test', homeId: 'home-test', serialNumberSnapshot: identity.serialNumber, accessPolicyRevision: 1, state: 'PAIRED', reservedHostname: 'dinodia-test.dinodiasmartliving.com', reservedTunnelName: 'dinodia-test', cloudflareTunnelId: 'tunnel-test', cloudflareReservationToken: 'reservation-test' };
   const record = { id: 'verification-test', hubInstallationId: installation.id, homeId: installation.homeId, reservedHostname: installation.reservedHostname, tunnelId: installation.cloudflareTunnelId, tunnelName: installation.reservedTunnelName, cloudUrl: `https://${installation.reservedHostname}`, challengeHash: sha256('previous-challenge'), status: 'VERIFIED', expiresAt: new Date(Date.now() + 60_000), verifiedAt: new Date(Date.now() - 60_000), failedAt: null, signedResponseDigest: 'previous-digest' };
   const hubUpdates = [];
+  let boundTunnelId = installation.cloudflareTunnelId;
+  const requestedTunnelId = installation.cloudflareTunnelId;
   const prisma = {
     cloudUrlVerification: {
       findUnique: async () => structuredClone(record),
@@ -999,7 +1001,15 @@ test('R11 CloudURL route issues a fresh signed challenge and rejects a replayed 
       },
       create: async () => { throw new Error('unexpected create for existing installation'); },
     },
-    hubInstallation: { update: async ({ data }) => { hubUpdates.push(data); return data; } },
+    hubInstallation: {
+      update: async ({ data }) => { hubUpdates.push(data); return data; },
+      updateMany: async ({ where, data }) => {
+        if (!where.OR.some((candidate) => candidate.cloudflareTunnelId === boundTunnelId)) return { count: 0 };
+        boundTunnelId = data.cloudflareTunnelId;
+        hubUpdates.push(data);
+        return { count: 1 };
+      },
+    },
     $transaction: async (callback) => callback(prisma),
   };
   const authErrorResponse = (error) => new Response(JSON.stringify({ error: error.message, errorCode: error.code }), { status: error.statusCode || 500, headers: { 'content-type': 'application/json' } });
@@ -1019,7 +1029,7 @@ test('R11 CloudURL route issues a fresh signed challenge and rejects a replayed 
     const challenge = parsed.searchParams.get('challenge') || '';
     observedChallenges.push(challenge);
     if (replayPreviousResponse && previousSignedResponse) return new Response(JSON.stringify(previousSignedResponse), { status: 200, headers: { 'content-type': 'application/json' } });
-    const unsigned = { version: 1, serial: identity.serialNumber, cloudUrl: `https://${installation.reservedHostname}`, challenge, tunnelId: installation.cloudflareTunnelId, tunnelName: installation.reservedTunnelName, timestamp: Date.now(), identityFingerprint: fingerprint, identityGeneration: 1 };
+    const unsigned = { version: 1, serial: identity.serialNumber, cloudUrl: `https://${installation.reservedHostname}`, challenge, tunnelId: requestedTunnelId, tunnelName: installation.reservedTunnelName, timestamp: Date.now(), identityFingerprint: fingerprint, identityGeneration: 1 };
     const bodyHash = sha256(hubAuth.canonicalCloudUrlUnsignedBody(unsigned));
     const signedBody = { ...unsigned, bodyHash };
     previousSignedResponse = { ok: true, ...signedBody, hubSignature: crypto.sign(null, Buffer.from(hubAuth.canonicalCloudUrlChallenge(signedBody)), privateKey).toString('base64url') };
@@ -1034,7 +1044,7 @@ test('R11 CloudURL route issues a fresh signed challenge and rejects a replayed 
   });
   const call = (reverifyChallenge) => route.POST(new Request('https://platform.test/api/hub-agent/v2/pairing/cloud-url', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ serial: identity.serialNumber, identityGeneration: 1, cloudUrl: `https://${installation.reservedHostname}`, hostname: installation.reservedHostname, tunnelId: installation.cloudflareTunnelId, tunnelName: installation.reservedTunnelName, reservationToken: installation.cloudflareReservationToken, ...(reverifyChallenge ? { reverifyChallenge: true } : {}) }),
+    body: JSON.stringify({ serial: identity.serialNumber, identityGeneration: 1, cloudUrl: `https://${installation.reservedHostname}`, hostname: installation.reservedHostname, tunnelId: requestedTunnelId, tunnelName: installation.reservedTunnelName, reservationToken: installation.cloudflareReservationToken, ...(reverifyChallenge ? { reverifyChallenge: true } : {}) }),
   }));
   try {
     const first = await call(true);
@@ -1054,6 +1064,18 @@ test('R11 CloudURL route issues a fresh signed challenge and rejects a replayed 
     assert.equal(hubUpdates.filter((update) => update.remoteChallengeAt instanceof Date).length, 2, 'the failed retry is recorded as a new challenge attempt');
     assert.equal(hubUpdates.filter((update) => update.remoteVerificationAt instanceof Date).length, 1, 'replayed response must not update HubInstallation verification evidence');
     assert.notEqual(observedChallenges[0], observedChallenges[1], 're-verification must use a fresh challenge');
+
+    replayPreviousResponse = false;
+    installation.cloudflareTunnelId = null;
+    boundTunnelId = null;
+    const initial = await call(true);
+    assert.equal(initial.status, 200);
+    assert.equal(boundTunnelId, requestedTunnelId, 'a signed first-install response binds the reserved tunnel');
+    boundTunnelId = 'concurrently-bound-tunnel';
+    const conflict = await call(true);
+    assert.equal(conflict.status, 409);
+    assert.equal((await conflict.json()).errorCode, 'cloudflare_reservation_changed');
+    assert.equal(boundTunnelId, 'concurrently-bound-tunnel');
   } finally {
     globalThis.fetch = previousFetch;
   }
@@ -1079,4 +1101,90 @@ test('R3 credential lifecycle uses the durable unique version and atomic revoke 
   assert.match(source, /error\.code !== 'P2002'/);
   assert.match(source, /prisma\.\$transaction\(async \(tx\) =>/);
   assert.match(source, /accessPolicyRevision: \{ increment: 1 \}/);
+});
+
+test('first-install reservation is offered only to a current ownerless assigned Hub without a bound tunnel', async () => {
+  const modes = loadTypeScriptModule('src/lib/nativeInstallationSyncMode.ts');
+  const installation = { id: 'hub-002', homeId: 'home-002', state: 'PROVISIONED', lifecycleStatus: 'ACTIVE',
+    reservedHostname: 'dinodia-din-home-002.dinodiasmartliving.com', reservedTunnelName: 'dinodia-din-home-002',
+    cloudflareReservationToken: 'R'.repeat(48), cloudflareTunnelId: null };
+  const home = { lifecycle: 'PENDING_INSTALLATION', installationStatus: 'IN_PROGRESS', activeHubInstallationId: installation.id };
+  let memberCount = 0;
+  const tx = {
+    home: { findUnique: async () => home },
+    hubInstallation: { findFirst: async () => installation },
+    companyOperationalWorkItem: { count: async () => 1 },
+    homeMembership: { count: async () => memberCount },
+  };
+  const route = loadTypeScriptModule('src/app/api/hub-agent/v2/pairing/reservation/route.ts', {
+    'next/server': { NextResponse: Response },
+    '@/lib/prisma': { prisma: { $transaction: (fn) => fn(tx) } },
+    '@/lib/nativeInstallationSyncMode': modes,
+    '@/lib/stage1HubAuth': { authenticateHub: async () => ({ installation, identity: { id: 'identity-002' } }) },
+    '@/lib/stage1Auth': { authErrorResponse: (error) => { throw error; } },
+  });
+  const call = async () => (await route.POST(new Request('https://platform.test/reservation', { method: 'POST', body: '{}' }))).json();
+  assert.equal((await call()).firstInstallAllowed, true);
+  memberCount = 1;
+  assert.equal((await call()).firstInstallAllowed, undefined);
+  memberCount = 0;
+  home.activeHubInstallationId = 'other-hub';
+  assert.equal((await call()).firstInstallAllowed, undefined);
+  home.activeHubInstallationId = installation.id;
+  installation.cloudflareTunnelId = 'existing-tunnel';
+  const existing = await call();
+  assert.equal(existing.firstInstallAllowed, undefined);
+  assert.equal(existing.tunnelId, 'existing-tunnel');
+});
+
+test('completion commits against the exact saved-claim Home and leaves the claim intact', async () => {
+  const modes = loadTypeScriptModule('src/lib/nativeInstallationSyncMode.ts');
+  const provisioning = loadTypeScriptModule('src/lib/nativeHubProvisioning.ts', { './nativeInstallationSyncMode': modes });
+  const crypto = createRequire(import.meta.url)('node:crypto');
+  const home = { id: 'home-002', installationStatus: 'IN_PROGRESS', lifecycle: 'PENDING_INSTALLATION', activeHubInstallationId: 'hub-002' };
+  const hub = { id: 'hub-002', homeId: home.id, state: 'PROVISIONED', lifecycleStatus: 'ACTIVE',
+    cloudUrl: 'https://dinodia-din-home-002.dinodiasmartliving.com',
+    manufacturingIdentityId: 'identity-002', serialNumberSnapshot: 'din-home-002',
+    cloudUrlVerifiedAt: new Date(Date.now() - 1000), remoteVerificationAt: new Date(Date.now() - 1000) };
+  let completedWork;
+  const tx = {
+    idempotencyRecord: { findUnique: async () => null, create: async () => ({ id: 'key' }), update: async () => {} },
+    companyOperationalWorkItem: {
+      findUnique: async () => ({ id: 'work-002', kind: 'INITIAL_HUB_INSTALLATION', assignedEmployeeId: 'installer', homeId: home.id, hubInstallationId: hub.id, state: 'IN_PROGRESS' }),
+      update: async ({ data }) => { completedWork = data.state; },
+    },
+    home: { findUnique: async () => ({ ...home }), updateMany: async ({ where, data }) => {
+      if (Object.entries(where).some(([key, value]) => home[key] !== value)) return { count: 0 };
+      Object.assign(home, data);
+      return { count: 1 };
+    } },
+    hubInstallation: { findUnique: async () => ({ ...hub }), findFirst: async () => ({ ...hub }), count: async () => 0,
+      updateMany: async ({ where, data }) => {
+        if (Object.entries(where).some(([key, value]) => hub[key] !== value)) return { count: 0 };
+        Object.assign(hub, data);
+        return { count: 1 };
+      } },
+    hubManufacturingIdentity: { findFirst: async () => ({ id: 'identity-002' }) },
+    area: { count: async () => 1 },
+    homeMembership: { count: async () => 0 },
+    auditEvent: { create: async () => {} },
+  };
+  class Stage1AuthError extends Error { constructor(status, code, message) { super(message); this.status = status; this.code = code; } }
+  const route = loadTypeScriptModule('src/app/api/installer/home-support/homes/[homeId]/installation/complete/route.ts', {
+    'next/server': { NextResponse: Response },
+    '@prisma/client': { Prisma: { TransactionIsolationLevel: { Serializable: 'Serializable' } } },
+    '@/lib/prisma': { prisma: { $transaction: (fn) => fn(tx) } },
+    '@/lib/nativeHubProvisioning': provisioning,
+    '@/lib/stage1Auth': { Stage1AuthError, requireEmployee: async () => ({ id: 'installer' }), authErrorResponse: (error) => { throw error; } },
+    '@/lib/stage1Crypto': { sha256: (s) => crypto.createHash('sha256').update(s).digest('hex') },
+  });
+  const response = await route.POST(new Request('https://platform.test/complete', {
+    method: 'POST', headers: { 'idempotency-key': 'completion-002' }, body: JSON.stringify({ workflowId: 'work-002' }),
+  }), { params: Promise.resolve({ homeId: home.id }) });
+  assert.equal(response.status, 200);
+  assert.equal(home.installationStatus, 'COMPLETE');
+  assert.equal(home.lifecycle, 'PENDING_INSTALLATION');
+  assert.equal(home.activeHubInstallationId, hub.id);
+  assert.equal(hub.state, 'ACTIVE');
+  assert.equal(completedWork, 'COMPLETED');
 });

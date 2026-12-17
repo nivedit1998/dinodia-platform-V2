@@ -22,6 +22,30 @@ const { canReconcileHubSyncStream, isInstallationBootstrapEvent, validateHubSync
 const { parseHubSyncOutboxReport, parseCloudflareTunnelStatus, currentCloudflareTunnelStatus } = loadTypeScript('src/lib/hubSyncTelemetry.ts');
 const { resolveNativeInstallationSyncMode } = loadTypeScript('src/lib/nativeInstallationSyncMode.ts');
 
+const { assertNativeInstallationCompletable } = loadTypeScript('src/lib/nativeHubProvisioning.ts');
+
+test('the verified first install can complete after the homeowner saves the pending claim', async () => {
+  const verified = new Date(Date.now() - 1000);
+  const home = { id: 'home-002', lifecycle: 'PENDING_INSTALLATION', installationStatus: 'IN_PROGRESS', activeHubInstallationId: 'hub-002' };
+  const hub = { id: 'hub-002', state: 'PROVISIONED', lifecycleStatus: 'ACTIVE', manufacturingIdentityId: 'identity-002',
+    serialNumberSnapshot: 'din-home-002', cloudUrl: 'https://dinodia-din-home-002.dinodiasmartliving.com',
+    cloudUrlVerifiedAt: verified, remoteVerificationAt: verified };
+  const db = {
+    home: { findUnique: async () => home },
+    hubInstallation: { findFirst: async () => hub, count: async () => 0 },
+    area: { count: async () => 1 },
+    homeMembership: { count: async () => 0 },
+    hubManufacturingIdentity: { findFirst: async () => ({ id: hub.manufacturingIdentityId }) },
+  };
+  assert.deepEqual(await assertNativeInstallationCompletable(db, home.id, hub.id),
+    { lifecycle: 'PENDING_INSTALLATION', activeHubInstallationId: hub.id });
+  hub.remoteVerificationAt = null;
+  await assert.rejects(() => assertNativeInstallationCompletable(db, home.id, hub.id), { code: 'REMOTE_VERIFICATION_REQUIRED' });
+  hub.remoteVerificationAt = verified;
+  home.activeHubInstallationId = 'another-hub';
+  await assert.rejects(() => assertNativeInstallationCompletable(db, home.id, hub.id), { code: 'HUB_NOT_CURRENT' });
+});
+
 test('installation sync mode permits current active sync or narrowly bounded ownerless/installer bootstrap', () => {
   const now = new Date('2026-10-05T12:00:00.000Z');
   const base = {
@@ -31,6 +55,10 @@ test('installation sync mode permits current active sync or narrowly bounded own
     activeHubInstallationId: null, openAssignedInstallationWorkCount: 1, activeMembershipCount: 0, now,
   };
   assert.equal(resolveNativeInstallationSyncMode(base), 'INSTALLATION_BOOTSTRAP');
+  const savedClaim = { ...base, hubLifecycleStatus: 'ACTIVE', homeLifecycle: 'PENDING_INSTALLATION', activeHubInstallationId: base.hubId };
+  assert.equal(resolveNativeInstallationSyncMode(savedClaim), 'INSTALLATION_BOOTSTRAP');
+  assert.equal(resolveNativeInstallationSyncMode({ ...savedClaim, openAssignedInstallationWorkCount: 0 }), 'UNAVAILABLE');
+  assert.equal(resolveNativeInstallationSyncMode({ ...savedClaim, remoteVerificationAt: null }), 'UNAVAILABLE');
   assert.equal(resolveNativeInstallationSyncMode({ ...base, activeMembershipCount: 1 }), 'UNAVAILABLE');
   assert.equal(resolveNativeInstallationSyncMode({ ...base, openAssignedInstallationWorkCount: 0 }), 'UNAVAILABLE');
   assert.equal(resolveNativeInstallationSyncMode({ ...base, cloudUrlVerifiedAt: null }), 'UNAVAILABLE');

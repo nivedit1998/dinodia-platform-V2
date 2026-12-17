@@ -1,3 +1,4 @@
+import { isCurrentFirstInstallation } from '@/lib/nativeInstallationSyncMode';
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireEmployee, Stage1AuthError, authErrorResponse } from '@/lib/stage1Auth';
@@ -44,9 +45,7 @@ export async function GET(request: Request, context: { params: Promise<{ homeId:
       : !lastSeenAt || now - lastSeenAt.getTime() > 420_000 ? 'STALE' : 'FRESH';
     const remoteVerified = Boolean(hub?.cloudUrlVerifiedAt && hub.remoteVerificationAt
       && hub.cloudUrlVerifiedAt.getTime() <= now && hub.remoteVerificationAt.getTime() <= now);
-    const pendingCurrentHub = hub?.lifecycleStatus === 'PENDING' && hub.state === 'PROVISIONED'
-      && home?.lifecycle === 'INSTALLING' && home.installationStatus === 'IN_PROGRESS'
-      && home.activeHubInstallationId === null;
+    const pendingCurrentHub = Boolean(home && hub && isCurrentFirstInstallation(home, hub));
     const installationCanComplete = ['IN_PROGRESS', 'REOPENED'].includes(work.state)
       && activeMembershipCount === 0 && activeAreaCount > 0 && remoteVerified
       && otherActiveHubCount === 0 && pendingCurrentHub;

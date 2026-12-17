@@ -3,6 +3,19 @@ export type NativeInstallationSyncMode = 'ACTIVE' | 'INSTALLATION_BOOTSTRAP' | '
 /** Hub cleanupState written by full-Home deregistration and cleared by the Hub's signed acknowledgement. */
 export const FULL_HOME_CLEANUP_STATE = 'WAITING_FOR_FULL_HOME_DEREGISTRATION';
 
+export function isCurrentFirstInstallation(home: {
+  lifecycle: string;
+  installationStatus: string;
+  activeHubInstallationId: string | null;
+}, hub: { id: string; state: string; lifecycleStatus: string }): boolean {
+  if (hub.state !== 'PROVISIONED' || home.installationStatus !== 'IN_PROGRESS') return false;
+  if (hub.lifecycleStatus === 'PENDING') {
+    return home.lifecycle === 'INSTALLING' && home.activeHubInstallationId === null;
+  }
+  return hub.lifecycleStatus === 'ACTIVE' && home.activeHubInstallationId === hub.id
+    && ['INSTALLING', 'PENDING_INSTALLATION'].includes(home.lifecycle);
+}
+
 export function resolveNativeInstallationSyncMode(input: {
   hubId: string;
   hubState: string;
@@ -43,10 +56,9 @@ export function resolveNativeInstallationSyncMode(input: {
     && ['CLAIMABLE', 'CLAIM_RESERVED'].includes(input.homeLifecycle)
     && input.activeMembershipCount === 0 && verified) return 'INSTALLATION_BOOTSTRAP';
 
-  if (input.hubLifecycleStatus === 'PENDING' && input.hubState === 'PROVISIONED'
-    && input.homeLifecycle === 'INSTALLING' && input.installationStatus === 'IN_PROGRESS'
-    && input.activeHubInstallationId === null && input.openAssignedInstallationWorkCount === 1
-    && input.activeMembershipCount === 0 && verified) return 'INSTALLATION_BOOTSTRAP';
+  if (isCurrentFirstInstallation({ lifecycle: input.homeLifecycle, installationStatus: input.installationStatus,
+    activeHubInstallationId: input.activeHubInstallationId }, { id: input.hubId, state: input.hubState, lifecycleStatus: input.hubLifecycleStatus })
+    && input.openAssignedInstallationWorkCount === 1 && input.activeMembershipCount === 0 && verified) return 'INSTALLATION_BOOTSTRAP';
 
   return 'UNAVAILABLE';
 }

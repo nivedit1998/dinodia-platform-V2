@@ -41,10 +41,11 @@ export async function POST(request: Request, context: { params: Promise<{ homeId
       if (!work || work.kind !== 'INITIAL_HUB_INSTALLATION' || work.assignedEmployeeId !== employee.id || work.homeId !== homeId || !work.hubInstallationId || !['IN_PROGRESS', 'REOPENED'].includes(work.state)) throw new Stage1AuthError(403, 'installation_work_denied', 'The assigned initial installation work is not available to this employee');
       const hub = await tx.hubInstallation.findUnique({ where: { id: work.hubInstallationId }, select: { id: true, homeId: true, state: true, lifecycleStatus: true, cloudUrlVerifiedAt: true, remoteVerificationAt: true } });
       if (!hub || hub.homeId !== homeId || !hub.cloudUrlVerifiedAt || !hub.remoteVerificationAt || !['PROVISIONED', 'ACTIVE'].includes(hub.state)) throw new Stage1AuthError(409, 'remote_verification_required', 'Installation cannot complete until the signed CloudURL verification succeeds');
-      try { await assertNativeInstallationCompletable(tx, homeId, hub.id); }
+      let installation;
+      try { installation = await assertNativeInstallationCompletable(tx, homeId, hub.id); }
       catch { throw new Stage1AuthError(409, 'installation_prerequisites_incomplete', 'Installation requires the current verified hub and at least one canonical active area'); }
       const homeChanged = await tx.home.updateMany({
-        where: { id: homeId, lifecycle: 'INSTALLING', installationStatus: 'IN_PROGRESS', activeHubInstallationId: null },
+        where: { id: homeId, installationStatus: 'IN_PROGRESS', ...installation },
         // Installation completion deliberately precedes the first homeowner
         // claim. The claim service requires this ownerless, fully installed
         // state and is the only path that creates the initial OWNER.

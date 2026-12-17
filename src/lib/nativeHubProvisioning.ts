@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { isCurrentFirstInstallation } from './nativeInstallationSyncMode';
 
 export class NativeProvisioningError extends Error {
   constructor(readonly code: 'HUB_NOT_CURRENT' | 'REMOTE_VERIFICATION_REQUIRED' | 'CANONICAL_AREA_REQUIRED' | 'INSTALLATION_STATE_INVALID') { super(code); }
@@ -13,10 +14,7 @@ export async function assertNativeInstallationCompletable(db: Prisma.Transaction
     db.homeMembership.count({ where: { homeId, status: 'ACTIVE' } }),
   ]);
   if (!home || !hub || otherActiveCount > 0) throw new NativeProvisioningError('HUB_NOT_CURRENT');
-  const pendingInstallation = hub.lifecycleStatus === 'PENDING' && hub.state === 'PROVISIONED'
-    && home.lifecycle === 'INSTALLING' && home.installationStatus === 'IN_PROGRESS'
-    && home.activeHubInstallationId === null;
-  if (!pendingInstallation) throw new NativeProvisioningError('HUB_NOT_CURRENT');
+  if (!isCurrentFirstInstallation(home, hub)) throw new NativeProvisioningError('HUB_NOT_CURRENT');
   if (activeMembershipCount !== 0) throw new NativeProvisioningError('INSTALLATION_STATE_INVALID');
   const identity = await db.hubManufacturingIdentity.findFirst({ where: {
     id: hub.manufacturingIdentityId, serialNumber: hub.serialNumberSnapshot, status: 'ACTIVE',
@@ -26,6 +24,5 @@ export async function assertNativeInstallationCompletable(db: Prisma.Transaction
     throw new NativeProvisioningError('REMOTE_VERIFICATION_REQUIRED');
   }
   if (areaCount < 1) throw new NativeProvisioningError('CANONICAL_AREA_REQUIRED');
-  if (home.installationStatus === 'COMPLETE') throw new NativeProvisioningError('INSTALLATION_STATE_INVALID');
-  return { homeId, hubInstallationId, areaCount };
+  return { lifecycle: home.lifecycle, activeHubInstallationId: home.activeHubInstallationId };
 }
