@@ -404,11 +404,17 @@ export async function completeClaimSetup(reservationId: string, customerAccountI
   });
 }
 
-// Invoked only by the owning installation-completion workflow after its own
-// authentication. A pending claim is deliberately not customer authority.
-export async function activatePendingInitialClaim(reservationId: string, customerAccountId: string) {
+// Pending setup confers no authority until the verified installation and
+// saved claimant identity both satisfy the activation transaction.
+export async function activatePendingInitialClaim(
+  reservationId: string,
+  customerAccountId: string,
+  customer?: { principal: CustomerAccountSessionPrincipal; expectedRevision: number },
+) {
   const now = new Date();
   return prisma.$transaction(async (tx) => {
+    if (customer && customer.principal.id !== customerAccountId) throw new Stage1AuthError(403, 'claim_unavailable', 'This property claim is unavailable');
+    await assertClaimSessionCurrent(tx, customer?.principal);
     const lookup = await tx.homeClaimReservation.findUnique({ where: { id: reservationId }, select: { claimReferenceId: true } });
     if (!lookup) throw new Stage1AuthError(409, 'claim_unavailable', 'This property claim is unavailable');
     await tx.$queryRaw`SELECT "id" FROM "HomeClaimReference" WHERE "id" = ${lookup.claimReferenceId}::uuid FOR UPDATE`;
@@ -423,7 +429,8 @@ export async function activatePendingInitialClaim(reservationId: string, custome
     const hub = await tx.hubInstallation.findUniqueOrThrow({ where: { id: claim.hubInstallationId }, select: { cloudUrl: true, cloudUrlVerifiedAt: true, remoteVerificationAt: true, cleanupState: true } });
     const areas = await tx.area.findMany({ where: { homeId: claim.homeId, status: 'ACTIVE' }, select: { id: true, originalName: true, overrideName: true }, orderBy: { id: 'asc' } });
     if (home.installationStatus !== 'COMPLETE' || home.activeHubInstallationId !== claim.hubInstallationId || home.lifecycle !== 'PENDING_INSTALLATION' || !hub.cloudUrl || !hub.cloudUrlVerifiedAt || !hub.remoteVerificationAt || hub.cleanupState === 'WAITING_FOR_HUB' || areas.length === 0 || areas.length > 500) throw new Stage1AuthError(409, 'claim_installation_incomplete', 'Installation and hub security cleanup must complete before owner activation');
-    const pending = await tx.pendingHomeSetup.findUniqueOrThrow({ where: { reservationId }, select: { state: true, retainedAddressRevision: true, retainedAddressDigest: true, retainedAddressConfirmedByAccountId: true } });
+    const pending = await tx.pendingHomeSetup.findUniqueOrThrow({ where: { reservationId }, select: { state: true, setupRevision: true, retainedAddressRevision: true, retainedAddressDigest: true, retainedAddressConfirmedByAccountId: true } });
+    if (customer && pending.setupRevision !== customer.expectedRevision) throw new Stage1AuthError(409, 'REVISION_CONFLICT', 'The setup changed; refresh and try again');
     if (pending.state !== 'PENDING_INSTALLATION' || !completeAddress(home) || pending.retainedAddressRevision !== home.managementRevision || pending.retainedAddressDigest !== addressDigest(home) || pending.retainedAddressConfirmedByAccountId !== customerAccountId) throw new Stage1AuthError(409, 'claim_address_confirmation_required', 'Confirm the current registered address before activation');
     if (await tx.homeMembership.count({ where: { homeId: claim.homeId, status: 'ACTIVE', role: 'OWNER' } })) throw new Stage1AuthError(409, 'claim_owner_exists', 'This property already has an owner');
     await tx.homeMembership.create({ data: { homeId: claim.homeId, customerAccountId, role: 'OWNER', status: 'ACTIVE' } });

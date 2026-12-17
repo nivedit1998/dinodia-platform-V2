@@ -1252,3 +1252,45 @@ test('only the assigned local installer can revalidate a provisioned first Home 
   work.state = 'COMPLETE';
   assert.equal((await call()).status, 401);
 });
+
+test('claim resume activates the saved setup only for the signed-in claimant and current revision', async () => {
+  class Stage1AuthError extends Error {
+    constructor(status, code) { super(code); this.status = status; this.code = code; }
+  }
+  const customer = { id: 'saved-claimant', sessionId: 'customer-session' };
+  const claimId = 'saved-claim';
+  let ready = false;
+  let active = false;
+  let activations = 0;
+  const route = loadTypeScriptModule('src/app/api/v2/home-claims/[claimId]/resume/route.ts', {
+    'next/server': { NextResponse: Response },
+    '@/lib/contracts/dinodiaV1': { validateCustomerHomeClaimSetupStatus: () => true },
+    '@/lib/contracts/nativeV1Error': { nativeV1ErrorResponse: (error) => new Response(error.message, { status: error.status ?? 500 }) },
+    '@/lib/stage1Auth': { Stage1AuthError, requireCustomerAccountSession: async () => customer },
+    '@/lib/customerHomeClaim': { readCustomerClaimSetup: async (id, accountId, principal) => {
+      if (id !== claimId || accountId !== 'saved-claimant') throw new Stage1AuthError(404, 'RESOURCE_NOT_FOUND');
+      assert.equal(principal, customer);
+      return { state: active ? 'ACTIVE' : 'INSTALLATION_PENDING', revision: 5 };
+    } },
+    '@/lib/stage1ClaimContract': { activatePendingInitialClaim: async (id, accountId, options) => {
+      assert.equal(id, claimId);
+      assert.equal(accountId, 'saved-claimant');
+      assert.deepEqual(options, { principal: customer, expectedRevision: 5 });
+      if (!ready) throw new Stage1AuthError(409, 'claim_installation_incomplete');
+      activations += 1;
+      active = true;
+    } },
+  });
+  const call = (expectedRevision = 5) => route.POST(new Request('https://platform.test/resume', {
+    method: 'POST', body: JSON.stringify({ expectedRevision, idempotencyKey: 'claim-status-test-1' }),
+  }), { params: Promise.resolve({ claimId }) });
+  assert.equal((await (await call()).json()).state, 'INSTALLATION_PENDING');
+  ready = true;
+  assert.equal((await call(4)).status, 409);
+  customer.id = 'wrong-account';
+  assert.equal((await call()).status, 404);
+  customer.id = 'saved-claimant';
+  assert.equal((await (await call()).json()).state, 'ACTIVE');
+  assert.equal((await (await call()).json()).state, 'ACTIVE');
+  assert.equal(activations, 1);
+});
