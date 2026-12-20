@@ -609,7 +609,11 @@ async function applyHubSyncEventInner(tx: Prisma.TransactionClient, input: SyncE
       invalid('hub_sync_usage_bucket_closure_invalid', 'Usage counters must partition exactly their bounded covered span; closed buckets must end at the hour boundary');
     }
     await requireAreaAssignmentForCoverage(tx, { homeId, deviceId: device.id, areaId: area.id, start: coverageStartAt, end: coverageEndAt });
-    const intervals = await tx.nativeAnalyticsInterval.findMany({ where: { deviceId: device.id, homeId, hubInstallationId }, orderBy: { revision: 'asc' }, take: 1001 });
+    const intervals = await tx.nativeAnalyticsInterval.findMany({
+      where: { deviceId: device.id, homeId, hubInstallationId }, orderBy: { revision: 'asc' }, take: 1001,
+      select: { id: true, revision: true, analyticsCategory: true, selectedControlId: true, sourceGeneration: true,
+        validFrom: true, validUntil: true, analyticsPolicyVersion: true, newWriterFrom: true, authorizedControls: true },
+    });
     if (intervals.length > 1000) invalid('hub_sync_analytics_interval_limit', 'Analytics policy history requires maintenance');
     const newWriterFrom = intervals.map(row => row.newWriterFrom).filter((value): value is Date => value !== null).sort((a, b) => a.getTime() - b.getTime())[0];
     const authority = classifyUsageAuthority({ intervals, start: coverageStartAt, end: coverageEndAt, category: String(payload.analyticsCategory),
@@ -635,7 +639,7 @@ async function applyHubSyncEventInner(tx: Prisma.TransactionClient, input: SyncE
       : !authorizedControls.some(control => control.controlId === payload.controlId && roles.includes(String(control.semanticRole)) && control.observable === true)) {
       invalid('hub_sync_analytics_control_invalid', 'The historical policy does not authorize this activity control');
     }
-    if (payload.analyticsIntervalId) await tx.nativeAnalyticsInterval.updateMany({ where: { id: String(payload.analyticsIntervalId), newWriterFrom: null }, data: { newWriterFrom: coverageStartAt } });
+    if (payload.analyticsIntervalId && interval?.newWriterFrom === null) await tx.nativeAnalyticsInterval.updateMany({ where: { id: String(payload.analyticsIntervalId), newWriterFrom: null }, data: { newWriterFrom: coverageStartAt } });
     data.coverageStartAt = coverageStartAt; data.coverageEndAt = coverageEndAt;
     if (previous) {
       if (previous.revision > incomingRevision) return;
@@ -655,14 +659,14 @@ async function applyHubSyncEventInner(tx: Prisma.TransactionClient, input: SyncE
       if (data.onSeconds < previous.onSeconds || data.offSeconds < previous.offSeconds || data.unknownSeconds < previous.unknownSeconds) {
         invalid('hub_sync_usage_counter_regression', 'Absolute usage counters cannot move backwards');
       }
-      await tx.nativeDeviceUsageBucket.update({ where: { id: previous.id }, data });
+      await tx.nativeDeviceUsageBucket.update({ where: { id: previous.id }, data, select: { id: true } });
       return;
     }
     await tx.nativeDeviceUsageBucket.create({ data: {
       homeId, deviceId: device.id, areaId: area.id, analyticsCategory: payload.analyticsCategory as 'LIGHT' | 'BOILER' | 'RADIATOR',
       controlId: String(payload.controlId), bucketStart, sourceGeneration: Number(payload.sourceGeneration), bindingRevision: Number(payload.bindingRevision || 0),
       analyticsPolicyVersion: Number(payload.analyticsPolicyVersion || 1), analyticsIntervalId: payload.analyticsIntervalId ? String(payload.analyticsIntervalId) : null, ...data,
-    } });
+    }, select: { id: true } });
     return;
   }
 
