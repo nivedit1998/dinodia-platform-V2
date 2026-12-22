@@ -173,3 +173,11 @@ test('Urgent Care authorizes the fleet role before reading and sends private res
   assert.match(route, /await requireEmployee\(request, \[\.\.\.HUB_INVENTORY_ROLES\]\);[\s\S]*await getUrgentCare\(\)/);
   assert.match(route, /private, no-store/);
 });
+
+test('Urgent Care uses the timestamp attached to the battery sample and preserves unknowns', () => {
+  const observedAt = '2026-12-22T10:45:00.000Z';
+  assert.equal(urgentCare.batteryReportedAt({ batteryReading: { percent: 0, observedAt } }), observedAt);
+  assert.equal(urgentCare.batteryReportedAt({ batteryReading: { percent: 90 } }), null);
+  assert.equal(urgentCare.batteryReportedAt({ batteryReading: { percent: 90, observedAt: 'invalid' } }), null);
+  assert.equal(urgentCare.batteryReportedAt({ batteryReading: { percent: null, observedAt } }), null);
+});

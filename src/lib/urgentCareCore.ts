@@ -16,3 +16,10 @@ export function batteryPercentage(summary: unknown): number | null {
   const value = (summary as { batteryReading?: { percent?: unknown } } | null)?.batteryReading?.percent;
   return typeof value === 'number' && value >= 0 && value <= 100 ? value : null;
 }
+
+
+export function batteryReportedAt(summary: unknown): string | null {
+  if (batteryPercentage(summary) === null) return null;
+  const time = (summary as { batteryReading?: { observedAt?: unknown } })?.batteryReading?.observedAt;
+  return typeof time === 'string' && Number.isFinite(Date.parse(time)) ? new Date(time).toISOString() : null;
+}

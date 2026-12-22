@@ -1,6 +1,6 @@
 import { prisma } from './prisma';
 import { iso, onlineStateFor } from './companyHubInventoryCore';
-import { batteryPercentage, compareHubPriority, summarizeDevices } from './urgentCareCore';
+import { batteryPercentage, batteryReportedAt, compareHubPriority, summarizeDevices } from './urgentCareCore';
 
 export async function getUrgentCare(db: Pick<typeof prisma, 'hubInstallation'> = prisma, now = Date.now()) {
   const hubs = await db.hubInstallation.findMany({
@@ -32,6 +32,7 @@ export async function getUrgentCare(db: Pick<typeof prisma, 'hubInstallation'> =
       return [{
         id: device.id, name: device.overrideName ?? device.originalName, state: device.onlineState,
         lastReported: iso(device.lastSeenAt), battery: batteryPercentage(device.capabilitySummary),
+        batteryReportedAt: batteryReportedAt(device.capabilitySummary),
         room: device.assignments.filter(({ area }) => area.homeId === hub.homeId)
           .map(({ area }) => area.overrideName ?? area.originalName).sort().join(', ') || null,
       }];

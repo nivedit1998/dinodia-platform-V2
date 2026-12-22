@@ -64,7 +64,7 @@ export default function UrgentCareClient() {
                 <tbody>{home.devices.map(device => <tr key={device.id}>
                   <th scope="row">{device.name}</th><td>{device.room ?? "—"}</td><td>{statusLabel(device.state)}</td>
                   <td><ReportTime value={device.lastReported} /></td>
-                  <td>{device.battery === null ? "—" : `${device.battery}%`}{device.battery !== null && device.battery < 30 && <> · Low battery</>}</td>
+                  <td>{device.battery === null ? "—" : `${device.battery}%`}{device.battery !== null && device.battery < 30 && <> · Low battery</>}{device.batteryReportedAt && <div className="dn-sub">Battery last reported <ReportTime value={device.batteryReportedAt} /></div>}</td>
                 </tr>)}</tbody>
               </table>
             </div> : <p>No commissioned permanent devices.</p>}
