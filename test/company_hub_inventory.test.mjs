@@ -142,3 +142,34 @@ test('the view keeps online, sync and update separate and only carries safe list
   assert.equal(view.listQueryFrom(new URLSearchParams({ q: 'abc', lifecycle: 'all', page: '2', evil: '1', online: 'x'.repeat(200) })), 'q=abc&lifecycle=all&page=2');
   assert.equal(view.listQueryFrom(new URLSearchParams({ q: '<script>' })), '');
 });
+
+const urgentCare = await loadTs('src/lib/urgentCareCore.ts');
+
+test('Urgent Care puts offline Hubs first and sorts Hub names numerically within a status', () => {
+  const homes = [
+    { state: 'ONLINE', reference: 'din-home-1' },
+    { state: 'OFFLINE', reference: 'din-home-12' },
+    { state: 'NEVER', reference: 'din-home-5' },
+    { state: 'OFFLINE', reference: 'din-home-2' },
+  ];
+  assert.deepEqual(homes.sort(urgentCare.compareHubPriority).map(home => home.reference),
+    ['din-home-2', 'din-home-12', 'din-home-5', 'din-home-1']);
+});
+
+test('Urgent Care counts low batteries, including zero, and treats unknown state separately', () => {
+  const devices = [
+    { state: 'ONLINE', battery: 0 }, { state: 'ONLINE', battery: 30 },
+    { state: 'OFFLINE', battery: 29 }, { state: 'UNKNOWN', battery: null },
+  ];
+  assert.deepEqual(urgentCare.summarizeDevices(devices), { total: 4, online: 2, offline: 1, unknown: 1, lowBattery: 2 });
+  assert.equal(urgentCare.batteryPercentage({ batteryReading: { percent: 0 } }), 0);
+  for (const invalid of [null, '25', -1, 101, Infinity, NaN]) {
+    assert.equal(urgentCare.batteryPercentage({ batteryReading: { percent: invalid } }), null);
+  }
+});
+
+test('Urgent Care authorizes the fleet role before reading and sends private responses', () => {
+  const route = read('src/app/api/company/urgent-care/route.ts');
+  assert.match(route, /await requireEmployee\(request, \[\.\.\.HUB_INVENTORY_ROLES\]\);[\s\S]*await getUrgentCare\(\)/);
+  assert.match(route, /private, no-store/);
+});

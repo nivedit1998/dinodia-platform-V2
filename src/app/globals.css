@@ -216,3 +216,12 @@ a, button { -webkit-tap-highlight-color: transparent; }
   .dn-hub-table tbody tr:last-child td { border-bottom: 0; }
   .dn-hub-table tbody tr:hover { background: var(--surface-2); }
 }
+
+.dn-urgent-homes { display: grid; gap: 12px; }
+.dn-urgent-home { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.dn-urgent-home > summary { cursor: pointer; padding: 14px; }
+.dn-urgent-home > summary > span { display: inline-block; margin: 4px 0 4px 14px; }
+.dn-urgent-detail { display: grid; gap: 12px; padding: 0 14px 14px; justify-items: start; }
+.dn-urgent-table-wrap { width: 100%; overflow-x: auto; }
+.dn-urgent-table { width: 100%; border-collapse: collapse; }
+.dn-urgent-table th, .dn-urgent-table td { padding: 10px; text-align: left; border-top: 1px solid var(--border); }
