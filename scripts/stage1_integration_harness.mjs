@@ -11158,8 +11158,15 @@ async function emailFirstChecks() {
   }
   const unverified = await post('/api/v2/auth/identify', { email });
   if (unverified.body.state !== 'VERIFY_EMAIL') fail(`An unverified account must answer VERIFY_EMAIL (${JSON.stringify(unverified.body)})`);
+  const resent = await post('/api/v2/auth/email/resend', { email, challengeId: registration.body.challengeId });
+  if (resent.response.status !== 202 || capturedCustomerVerification.challengeId === firstVerification.challengeId) fail(`Resend must issue a second link (${resent.response.status})`);
+  const newestVerification = capturedCustomerVerification;
   const verified = await post('/api/v2/auth/email/verify', firstVerification);
-  if (verified.response.status !== 200) fail('Email-first verification failed');
+  if (verified.response.status !== 200) fail(`The earlier link must still verify after a resend (${verified.response.status})`);
+  const newestState = await fetchJson(`${base}/api/v2/auth/challenges/${newestVerification.challengeId}`);
+  if (newestState.body.state !== 'VERIFIED') fail(`The newest challenge must report VERIFIED once any link is used (${JSON.stringify(newestState.body)})`);
+  const replay = await post('/api/v2/auth/email/verify', newestVerification);
+  if (replay.response.status === 200) fail('A second link must not be usable after verification');
   const signIn = await post('/api/v2/auth/identify', { email });
   if (signIn.body.state !== 'SIGN_IN') fail(`A verified account must answer SIGN_IN (${JSON.stringify(signIn.body)})`);
   await prisma.customerAccount.update({ where: { emailNormalized: email }, data: { mustChangePassword: true } });

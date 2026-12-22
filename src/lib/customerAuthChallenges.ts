@@ -16,10 +16,14 @@ export async function issueCustomerAuthChallenge(input: {
   const expiresAt = new Date(now.getTime() + lifetimeMs);
   const secret = randomSecret(32);
   const challenge = await prisma.$transaction(async (tx) => {
-    await tx.authChallenge.updateMany({
-      where: { customerAccountId: input.accountId, purpose: input.purpose, consumedAt: null, revokedAt: null, expiresAt: { gt: now } },
-      data: { revokedAt: now },
-    });
+    // Sign-up links stay valid side by side: mail apps often open an older copy of the same message, and a double
+    // tap on Resend must not kill the link already in the inbox. Verifying any one of them uses up the rest.
+    if (input.purpose !== 'CUSTOMER_EMAIL_VERIFY') {
+      await tx.authChallenge.updateMany({
+        where: { customerAccountId: input.accountId, purpose: input.purpose, consumedAt: null, revokedAt: null, expiresAt: { gt: now } },
+        data: { revokedAt: now },
+      });
+    }
     return tx.authChallenge.create({ data: {
       customerAccountId: input.accountId,
       purpose: input.purpose,

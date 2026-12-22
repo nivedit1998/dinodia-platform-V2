@@ -61,7 +61,8 @@ export async function POST(request: Request) {
         if (!account || account.status !== 'ACTIVE' || account.emailVerifiedAt || account.pendingEmailNormalized
           || account.emailNormalized !== challenge.targetEmail.toLowerCase()) return { kind: 'invalid' as const };
         await tx.customerAccount.update({ where: { id: account.id }, data: { emailVerifiedAt: now } });
-        await tx.authChallenge.update({ where: { id: challenge.id }, data: { consumedAt: now } });
+        // The app follows its newest link, so every outstanding sign-up link completes together.
+        await tx.authChallenge.updateMany({ where: { customerAccountId: account.id, purpose: 'CUSTOMER_EMAIL_VERIFY', consumedAt: null, revokedAt: null }, data: { consumedAt: now } });
         await tx.auditEvent.create({ data: { actorType: 'CUSTOMER', actorId: account.id, category: 'SECURITY', action: 'customer_email_verified', targetType: 'CustomerAccount', targetId: account.id, metadata: { outcome: 'verified' }, purgeAt: new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000) } });
         return { kind: 'verified' as const };
       }
