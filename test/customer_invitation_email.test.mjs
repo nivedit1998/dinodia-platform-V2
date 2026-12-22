@@ -4,12 +4,16 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
+const compile = (file) => ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+const brand = { exports: {} };
+new Function('module', 'exports', 'require', compile('src/lib/brandEmail.ts'))(brand, brand.exports, require);
 const compiled = ts.transpileModule(fs.readFileSync('src/lib/customerInvitationEmail.ts', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 const loaded = { exports: {} };
 new Function('module', 'exports', 'require', compiled)(loaded, loaded.exports, (name) => {
   if (name === '@aws-sdk/client-sesv2') return { SESv2Client: class {}, SendEmailCommand: class {} };
+  if (name === './brandEmail') return brand.exports;
   return require(name);
 });
 const { customerInvitationEmailContent } = loaded.exports;

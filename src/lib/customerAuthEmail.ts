@@ -1,4 +1,5 @@
 import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
+import { brandEmailHtml, emailDate } from './brandEmail';
 import { mfaCodeEmail, type MfaCodePurpose } from './noticeContent';
 
 const CANONICAL_ORIGIN = 'https://dinodia-platform-v2.vercel.app';
@@ -17,10 +18,6 @@ function required(name: string): string {
   const value = String(process.env[name] ?? '').trim();
   if (!value) throw new CustomerAuthEmailError(`missing_${name.toLowerCase()}`);
   return value;
-}
-
-function html(value: string): string {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 }
 
 function assertLoopbackTestEndpoint(value: string): void {
@@ -55,6 +52,50 @@ function friendlyExpiry(expiresAt: Date, now = new Date()): string {
   return `in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
 }
 
+export type EmailContent = { subject: string; text: string; html: string };
+
+/** Wording and design for the one-use account links. Pure, so the exact email can be tested. */
+export function customerAuthEmailContent(input: { purpose: CustomerAuthEmailPurpose; token: string; challengeId: string; expiresAt: Date }): EmailContent {
+  const what = {
+    verify: { action: 'verify-email', subject: 'Confirm your email for Dinodia', heading: 'Confirm your email', button: 'Verify email address',
+      explanation: 'Tap the button to confirm your email, then open the Dinodia app to continue.' },
+    change: { action: 'change-email', subject: 'Confirm your new Dinodia Smart Living email', heading: 'Confirm your new email', button: 'Confirm new email address',
+      explanation: 'Confirm this new email address to update your Dinodia account. Your current address remains active until confirmation.' },
+    'ownership-transfer': { action: 'ownership-transfer', subject: 'Accept a Dinodia Smart Living home transfer', heading: 'A home is being transferred to you', button: 'Review home transfer',
+      explanation: 'The current homeowner has invited this verified email address to receive the home. Review and accept only if you expected this transfer.' },
+    reset: { action: 'reset-password', subject: 'Reset your Dinodia password', heading: 'Choose a new password', button: 'Choose a new password',
+      explanation: 'Tap the button to choose a new password for your Dinodia account.' },
+  }[input.purpose];
+  // /app/* is the V2-only Associated Domains namespace. iOS handles the
+  // fragment in-app (without sending the bearer to a request/referrer); the
+  // canonical web route remains the safe fallback when the app is absent.
+  const link = `${CANONICAL_ORIGIN}/app/auth#${what.action}=${encodeURIComponent(input.token)}&challenge=${encodeURIComponent(input.challengeId)}`;
+  const expiry = input.purpose === 'ownership-transfer'
+    ? 'The transfer does not expire automatically, but this link is disabled if the homeowner cancels or completes the transfer.'
+    : `This link works once and expires ${friendlyExpiry(input.expiresAt)}.`;
+  return { subject: what.subject,
+    text: `${what.explanation}\n\nContinue securely: ${link}\n\n${expiry} If you did not request it, ignore this message.`,
+    html: brandEmailHtml({ heading: what.heading, paragraphs: [what.explanation], button: { label: what.button, url: link },
+      note: `${expiry} If you did not request this, ignore this email.`,
+      footer: 'You are receiving this because this address was used with Dinodia Smart Living.' }) };
+}
+
+export function publicSupportCodeEmailContent(input: { code: string; expiresAt: Date }): EmailContent {
+  return { subject: 'Verify your Dinodia Smart Living support request',
+    text: `Your one-time support verification code is ${input.code}. It expires at ${input.expiresAt.toISOString()}. If you did not request this, ignore this message.`,
+    html: brandEmailHtml({ heading: 'Your support code', paragraphs: ['Enter this one-time code to submit your Dinodia Smart Living support request.'], code: input.code,
+      note: `The code expires on ${emailDate(input.expiresAt)}. If you did not request this, ignore this email.`,
+      footer: 'You are receiving this because this address was entered on a Dinodia support request.', links: false }) };
+}
+
+export function roomAccessCodeEmailContent(input: { code: string; expiresAt: Date }): EmailContent {
+  return { subject: 'Verify your Dinodia Room access request',
+    text: `Your one-time Room QR email verification code is ${input.code}. It expires at ${input.expiresAt.toISOString()}. If you did not scan a Room QR, ignore this email. Verifying your email does not grant access.`,
+    html: brandEmailHtml({ heading: 'Your room access code', paragraphs: ['Enter this one-time code to verify the email for your Dinodia Room access request.', 'Verifying your email does not grant access. The homeowner decides that.'], code: input.code,
+      note: `The code expires on ${emailDate(input.expiresAt)}. If you did not scan a Room QR, ignore this email.`,
+      footer: 'You are receiving this because this address was entered after scanning a Dinodia Room QR.', links: false }) };
+}
+
 /**
  * Sends a one-use customer verification or password-reset link through the
  * existing SES authority. The bearer stays in a URL fragment (not an HTTP
@@ -78,30 +119,14 @@ export async function sendCustomerAuthEmail(input: {
     || !/^[0-9a-f-]{36}$/i.test(input.challengeId)
     || !Number.isFinite(input.expiresAt.getTime())) throw new CustomerAuthEmailError('invalid_message');
 
-  const verification = input.purpose === 'verify';
-  const emailChange = input.purpose === 'change';
-  const ownershipTransfer = input.purpose === 'ownership-transfer';
-  const action = verification ? 'verify-email' : emailChange ? 'change-email' : ownershipTransfer ? 'ownership-transfer' : 'reset-password';
-  const title = verification ? 'Confirm your email for Dinodia' : emailChange ? 'Confirm your new Dinodia Smart Living email' : ownershipTransfer ? 'Accept a Dinodia Smart Living home transfer' : 'Reset your Dinodia password';
-  const explanation = verification
-    ? 'Tap the button to confirm your email, then open the Dinodia app to continue.'
-    : emailChange ? 'Confirm this new email address to update your Dinodia account. Your current address remains active until confirmation.'
-      : ownershipTransfer ? 'The current homeowner has invited this verified email address to receive the home. Review and accept only if you expected this transfer.'
-        : 'Tap the button to choose a new password for your Dinodia account.';
-  // /app/* is the V2-only Associated Domains namespace. iOS handles the
-  // fragment in-app (without sending the bearer to a request/referrer); the
-  // canonical web route remains the safe fallback when the app is absent.
-  const link = `${CANONICAL_ORIGIN}/app/auth#${action}=${encodeURIComponent(input.token)}&challenge=${encodeURIComponent(input.challengeId)}`;
+  const mail = customerAuthEmailContent(input);
   try {
     const result = await client.send(new SendEmailCommand({
       FromEmailAddress: source,
       Destination: { ToAddresses: [input.email] },
       Content: { Simple: {
-        Subject: { Data: title, Charset: 'UTF-8' },
-        Body: {
-          Text: { Data: `${explanation}\n\nContinue securely: ${link}\n\n${ownershipTransfer ? 'The transfer does not expire automatically, but this link is disabled if the homeowner cancels or completes the transfer.' : `This link works once and expires ${friendlyExpiry(input.expiresAt)}.`} If you did not request it, ignore this message.`, Charset: 'UTF-8' },
-          Html: { Data: `<p>${html(explanation)}</p><p><a href="${html(link)}">${verification ? 'Verify email address' : emailChange ? 'Confirm new email address' : ownershipTransfer ? 'Review home transfer' : 'Choose a new password'}</a></p><p>${ownershipTransfer ? 'The transfer does not expire automatically, but this link is disabled if the homeowner cancels or completes the transfer.' : `This one-use link expires ${html(friendlyExpiry(input.expiresAt))}.`} If you did not request this, ignore this message.</p>`, Charset: 'UTF-8' },
-        },
+        Subject: { Data: mail.subject, Charset: 'UTF-8' },
+        Body: { Text: { Data: mail.text, Charset: 'UTF-8' }, Html: { Data: mail.html, Charset: 'UTF-8' } },
       } },
     }));
     if (!result.MessageId) throw new CustomerAuthEmailError('provider_not_accepted');
@@ -126,16 +151,14 @@ export async function sendPublicSupportVerificationCode(input: { email: string; 
     || !/^\d{6}$/.test(input.code) || !Number.isFinite(input.expiresAt.getTime())) {
     throw new CustomerAuthEmailError('invalid_message');
   }
+  const mail = publicSupportCodeEmailContent(input);
   try {
     const result = await client.send(new SendEmailCommand({
       FromEmailAddress: source,
       Destination: { ToAddresses: [input.email] },
       Content: { Simple: {
-        Subject: { Data: 'Verify your Dinodia Smart Living support request', Charset: 'UTF-8' },
-        Body: {
-          Text: { Data: `Your one-time support verification code is ${input.code}. It expires at ${input.expiresAt.toISOString()}. If you did not request this, ignore this message.`, Charset: 'UTF-8' },
-          Html: { Data: `<p>Enter this one-time code to submit your Dinodia Smart Living support request:</p><p><strong>${input.code}</strong></p><p>It expires at ${input.expiresAt.toISOString()}. If you did not request this, ignore this message.</p>`, Charset: 'UTF-8' },
-        },
+        Subject: { Data: mail.subject, Charset: 'UTF-8' },
+        Body: { Text: { Data: mail.text, Charset: 'UTF-8' }, Html: { Data: mail.html, Charset: 'UTF-8' } },
       } },
     }));
     if (!result.MessageId) throw new CustomerAuthEmailError('provider_not_accepted');
@@ -156,16 +179,14 @@ export async function sendRoomAccessVerificationCode(input: { email: string; cod
     || !/^\d{6}$/.test(input.code) || !Number.isFinite(input.expiresAt.getTime())) {
     throw new CustomerAuthEmailError('invalid_message');
   }
+  const mail = roomAccessCodeEmailContent(input);
   try {
     const result = await client.send(new SendEmailCommand({
       FromEmailAddress: source,
       Destination: { ToAddresses: [input.email] },
       Content: { Simple: {
-        Subject: { Data: 'Verify your Dinodia Room access request', Charset: 'UTF-8' },
-        Body: {
-          Text: { Data: `Your one-time Room QR email verification code is ${input.code}. It expires at ${input.expiresAt.toISOString()}. If you did not scan a Room QR, ignore this email. Verifying your email does not grant access.`, Charset: 'UTF-8' },
-          Html: { Data: `<p>Enter this one-time code to verify the email for your Dinodia Room access request:</p><p><strong>${input.code}</strong></p><p>It expires at ${input.expiresAt.toISOString()}. Verifying your email does not grant access. If you did not scan a Room QR, ignore this email.</p>`, Charset: 'UTF-8' },
-        },
+        Subject: { Data: mail.subject, Charset: 'UTF-8' },
+        Body: { Text: { Data: mail.text, Charset: 'UTF-8' }, Html: { Data: mail.html, Charset: 'UTF-8' } },
       } },
     }));
     if (!result.MessageId) throw new CustomerAuthEmailError('provider_not_accepted');

@@ -5,6 +5,8 @@
  * The details a notice quotes (a person, a room, a Home, a device list) travel inside the encrypted outbox envelope and are
  * only decrypted at send time. Banners stay short enough for a lock screen; emails carry the full detail.
  */
+import { brandEmailHtml } from './brandEmail';
+
 export type NoticeKind = 'ROOM_ACCESS_REQUEST' | 'ROOM_ACCESS_APPROVED' | 'ROOM_ACCESS_DECLINED' | 'ACCESS_CHANGED' | 'ALEXA_LINKED' | 'NEW_DEVICES' | 'MFA_CHANGED' | 'MEMBERSHIP_INVITATION_OUTCOME';
 
 export const NOTICE_EVENT_KIND: Readonly<Record<string, NoticeKind>> = {
@@ -241,10 +243,6 @@ export function composeNotice(eventType: string, details: NoticeDetails = {}): N
     button: 'Open Dinodia' };
 }
 
-function escapeHtml(value: string): string {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
-}
-
 type CardParts = { heading: string; paragraphs: string[]; facts: Array<[string, string]>; list: string[]; code?: string; button?: string; footer: string };
 
 function renderCard(card: CardParts): { text: string; html: string } {
@@ -255,32 +253,8 @@ function renderCard(card: CardParts): { text: string; html: string } {
   if (card.facts.length) textParts.push('', ...card.facts.map(([label, value]) => `${label}: ${value}`));
   if (card.button) textParts.push('', `${card.button}: ${NOTICE_APP_LINK}`);
   textParts.push('', 'Dinodia Smart Living');
-  const cell = 'padding-top:14px;font-size:16px;line-height:1.5;color:#3a3a3c;';
-  const row = (value: string) => `<tr><td style="${cell}">${escapeHtml(value)}</td></tr>`;
-  const codeHtml = card.code
-    ? `<tr><td style="padding-top:18px;"><div style="background:#f2f4f7;border-radius:12px;padding:18px 0;text-align:center;font-size:34px;font-weight:700;letter-spacing:.32em;font-family:'SF Mono',Menlo,Consolas,monospace;color:#1c1c1e;">${escapeHtml(card.code)}</div></td></tr>`
-    : '';
-  const factsHtml = card.facts.length
-    ? `<tr><td style="padding-top:18px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f2f4f7;border-radius:12px;padding:6px 16px;">`
-      + card.facts.map(([label, value]) => `<tr><td style="padding:8px 0;font-size:13px;color:#6c6c70;width:34%;vertical-align:top;">${escapeHtml(label)}</td><td style="padding:8px 0;font-size:15px;color:#1c1c1e;font-weight:600;vertical-align:top;">${escapeHtml(value)}</td></tr>`).join('')
-      + `</table></td></tr>`
-    : '';
-  const listHtml = card.list.length
-    ? `<tr><td style="padding-top:12px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0">`
-      + card.list.map((line) => `<tr><td style="padding:6px 0;font-size:16px;color:#1c1c1e;border-bottom:1px solid #eceff3;">${escapeHtml(line)}</td></tr>`).join('')
-      + `</table></td></tr>`
-    : '';
-  const buttonHtml = card.button
-    ? `<tr><td style="padding-top:24px;"><a href="${NOTICE_APP_LINK}" style="display:inline-block;background:#0a84ff;color:#ffffff;text-decoration:none;font-weight:600;font-size:16px;padding:13px 24px;border-radius:12px;">${escapeHtml(card.button)}</a></td></tr>`
-    : '';
-  const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#f2f4f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#1c1c1e;">`
-    + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">`
-    + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#ffffff;border-radius:16px;padding:32px;">`
-    + `<tr><td style="font-size:13px;font-weight:600;letter-spacing:.04em;color:#0a84ff;text-transform:uppercase;">Dinodia Smart Living</td></tr>`
-    + `<tr><td style="padding-top:12px;font-size:22px;font-weight:700;line-height:1.3;">${escapeHtml(card.heading)}</td></tr>`
-    + row(card.paragraphs[0]) + codeHtml + listHtml + card.paragraphs.slice(1).map(row).join('') + factsHtml + buttonHtml
-    + `<tr><td style="padding-top:28px;font-size:12px;line-height:1.5;color:#8e8e93;">${escapeHtml(card.footer)}</td></tr>`
-    + `</table></td></tr></table></body></html>`;
+  const html = brandEmailHtml({ heading: card.heading, paragraphs: card.paragraphs, code: card.code, list: card.list, facts: card.facts,
+    button: card.button ? { label: card.button, url: NOTICE_APP_LINK } : undefined, footer: card.footer, links: !card.code });
   return { text: textParts.join('\n'), html };
 }
 

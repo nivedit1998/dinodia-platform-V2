@@ -4,9 +4,12 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
+const compile = (file) => ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+const brand = { exports: {} };
+new Function('module', 'exports', 'require', compile('src/lib/brandEmail.ts'))(brand, brand.exports, require);
 const compiled = ts.transpileModule(fs.readFileSync('src/lib/noticeContent.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const loaded = { exports: {} };
-new Function('module', 'exports', 'require', compiled)(loaded, loaded.exports, require);
+new Function('module', 'exports', 'require', compiled)(loaded, loaded.exports, (name) => (name === './brandEmail' ? brand.exports : require(name)));
 const { composeNotice, noticeEmail, mfaCodeEmail, NOTICE_EVENT_KIND } = loaded.exports;
 
 const home = '12 High Street, London';

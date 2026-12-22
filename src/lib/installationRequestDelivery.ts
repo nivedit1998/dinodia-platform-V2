@@ -4,7 +4,8 @@ import { decryptPlatformEnvelope } from './hubOperatorCredentials';
 import { getPlatformDataEncryptionKey, PlatformDataEncryptionKeyError } from './platformDataEncryptionKey';
 import { readApnsConfig, sendAccountNoticePush, sendInstallationCompletePush, type ApnsConfig, type ApnsEnvironment, type ApnsResult } from './apnsDelivery';
 import { ACCOUNT_NOTICE_TYPES, completionDetails } from './roomAccessNotices';
-import { composeNotice, noticeEmail, type NoticeDetails } from './noticeContent';
+import { composeNotice, noticeEmail, NOTICE_APP_LINK, type NoticeDetails } from './noticeContent';
+import { brandEmailHtml } from './brandEmail';
 
 const PORTAL_QUEUE = 'https://dinodia-platform-v2.vercel.app/installer/installation-requests';
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -354,7 +355,12 @@ export async function dispatchInstallationRequestNotifications(now = new Date())
     if (claimed.count !== 1) continue;
     const accepted = await sendTextEmail(configured.client, configured.source, configured.operationsAddress,
       'New Dinodia Smart Living installation request',
-      `A permanent-device installation request is ready for staff review.\nReference: ${request.customerReference}\nCategory: ${request.category}\nCurrent status: ${request.status}\n\nOpen the protected Company Portal queue: ${PORTAL_QUEUE}\n\nThis notice contains no household notes, address, device details or commissioning credentials.`);
+      `A permanent-device installation request is ready for staff review.\nReference: ${request.customerReference}\nCategory: ${request.category}\nCurrent status: ${request.status}\n\nOpen the protected Company Portal queue: ${PORTAL_QUEUE}\n\nThis notice contains no household notes, address, device details or commissioning credentials.`,
+      brandEmailHtml({ heading: 'New installation request', paragraphs: ['A permanent-device installation request is ready for staff review.'],
+        facts: [['Reference', request.customerReference], ['Category', request.category], ['Status', request.status]],
+        button: { label: 'Open the queue', url: PORTAL_QUEUE },
+        note: 'This notice contains no household notes, address, device details or commissioning credentials.',
+        footer: 'Sent to Dinodia Smart Living operations.' }));
     if (accepted) {
       await prisma.nativeDomainOutbox.updateMany({ where: { id: row.id, state: 'PROCESSING' }, data: { state: 'DELIVERED' } });
       counts.operationsAccepted += 1;
@@ -407,7 +413,10 @@ export async function dispatchInstallationRequestNotifications(now = new Date())
       ? await sendTextEmail(configured.client, configured.source, current.customerAccount.email, mail.subject, mail.text, mail.html)
       : await sendTextEmail(configured.client, configured.source, current.customerAccount.email,
         'Dinodia Smart Living installation request complete',
-        `The permanent-device installation request for your Home is complete.\nReference: ${request.customerReference}\n\nOpen the Dinodia Smart Living app to view your Home.`);
+        `The permanent-device installation request for your Home is complete.\nReference: ${request.customerReference}\n\nOpen the Dinodia Smart Living app to view your Home.`,
+        brandEmailHtml({ heading: 'Your installation is complete', paragraphs: ['The permanent-device installation request for your Home is complete.'],
+          facts: [['Reference', request.customerReference]], button: { label: 'Open Dinodia', url: NOTICE_APP_LINK },
+          footer: 'You are receiving this because of activity on your Dinodia Smart Living account.' }));
     await prisma.nativeNotificationDeliveryReceipt.updateMany({ where: { id: receipt.id, status: 'PENDING', attemptCount: receipt.attemptCount + 1 }, data: accepted
       ? { status: 'SENT', lastErrorCode: null }
       : { status: receipt.attemptCount + 1 >= 8 ? 'FAILED' : 'PENDING', deliverAfter: nextAttempt(now, receipt.attemptCount + 1), lastErrorCode: 'PROVIDER_NOT_ACCEPTED' } });

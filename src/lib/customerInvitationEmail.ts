@@ -1,13 +1,10 @@
 import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
+import { brandEmailHtml, emailDate } from './brandEmail';
 
 const ORIGIN = 'https://dinodia-platform-v2.vercel.app';
 
 export class CustomerInvitationEmailError extends Error {
   constructor() { super('Customer invitation email could not be submitted'); }
-}
-
-function escapeHtml(value: string): string {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 }
 
 export function customerInvitationEmailContent(input: {
@@ -28,10 +25,13 @@ export function customerInvitationEmailContent(input: {
     : 'If you already use Dinodia, sign in with your current details. Otherwise, create an account and verify this email address before accepting.';
   const subject = `${inviter} invited you to Dinodia Smart Living`.slice(0, 120);
   const text = `Hello,\n\n${intro}\n\nHome postcode: ${input.postcode}\n\n${steps}\n\n${credentials}\n\nReview invitation: ${link}\n\nThis invitation expires ${expires}. Opening this email or signing in does not grant Home access. If you were not expecting it, you can ignore this message.`;
-  const passwordHtml = input.temporaryPassword
-    ? `<p style="margin:20px 0 0;font-size:14px">One-time temporary password:<br><strong style="display:inline-block;margin-top:8px;padding:10px 14px;border-radius:10px;background:#f2f4f7;font-family:ui-monospace,Menlo,monospace">${escapeHtml(input.temporaryPassword)}</strong></p><p style="margin:14px 0 0;font-size:14px;line-height:1.55;color:#636366">${escapeHtml(passwordInstructions)}</p>`
-    : `<p style="margin:18px 0 0;font-size:14px;line-height:1.55;color:#636366">${escapeHtml(credentials)}</p>`;
-  const html = `<!doctype html><html><body style="margin:0;background:#f2f4f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#1c1c1e"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 12px"><tr><td align="center"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background:#fff;border:1px solid #d8e5f5;border-radius:24px;overflow:hidden"><tr><td style="padding:28px 30px 8px;color:#1687e8;font-size:13px;font-weight:700;letter-spacing:.08em">DINODIA SMART LIVING</td></tr><tr><td style="padding:8px 30px 0"><h1 style="font-size:26px;line-height:1.25;margin:0">You’re invited to a Home</h1></td></tr><tr><td style="padding:18px 30px 0;font-size:16px;line-height:1.55">${escapeHtml(intro)}</td></tr><tr><td style="padding:10px 30px 0;font-size:14px;line-height:1.5;color:#636366">Home postcode: <strong>${escapeHtml(input.postcode)}</strong></td></tr><tr><td style="padding:22px 30px 0;font-size:15px;line-height:1.55">${escapeHtml(steps)}</td></tr><tr><td>${passwordHtml}</td></tr><tr><td align="center" style="padding:26px 30px"><a href="${escapeHtml(link)}" style="display:inline-block;padding:14px 24px;border-radius:14px;background:#1687e8;color:#fff;text-decoration:none;font-weight:700">Choose this Home</a></td></tr><tr><td style="padding:0 30px 24px;font-size:13px;line-height:1.5;color:#636366">Invitation expires ${escapeHtml(expires)}. Nothing is shared until you accept. If you weren’t expecting this invitation, you can ignore this email.</td></tr></table></td></tr></table></body></html>`;
+  const html = brandEmailHtml({ heading: 'You’re invited to a Home',
+    paragraphs: input.temporaryPassword ? [`${intro} ${steps}`, passwordInstructions] : [intro, steps],
+    code: input.temporaryPassword ?? undefined,
+    facts: [['Home postcode', input.postcode], ['Your role', roleText[0].toUpperCase() + roleText.slice(1)], ['Invitation expires', emailDate(input.expiresAt)]],
+    button: { label: 'Choose this Home', url: link },
+    note: 'Nothing is shared until you accept. If you weren’t expecting this invitation, you can ignore this email.',
+    footer: 'You are receiving this because someone invited this email address to their Home.' });
   return { subject, text, html };
 }
 

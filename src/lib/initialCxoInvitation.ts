@@ -1,4 +1,5 @@
 import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
+import { brandEmailHtml, emailDate } from './brandEmail';
 
 const CANONICAL_ORIGIN = 'https://dinodia-platform-v2.vercel.app';
 
@@ -20,10 +21,6 @@ export function configuredInitialCxoMailbox(): string {
   const value = required('COMPANY_PORTAL_INITIAL_CXO_EMAIL').toLowerCase();
   if (!/^\S+@\S+\.\S+$/.test(value) || value.length > 320) throw new CxoInvitationDeliveryError('invalid_recipient_configuration');
   return value;
-}
-
-function html(value: string): string {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 }
 
 function assertLoopbackTestEndpoint(value: string): void {
@@ -62,7 +59,9 @@ export async function sendInitialCxoInvitation(input: { displayName: string; inv
           Subject: { Data: 'Dinodia Smart Living Company Portal invitation', Charset: 'UTF-8' },
           Body: {
             Text: { Data: `Hello ${input.displayName},\n\nComplete your Dinodia Smart Living Company Portal invitation here:\n${inviteUrl}\n\nThis one-use invitation expires at ${expires}. If you did not request it, ignore this message.`, Charset: 'UTF-8' },
-            Html: { Data: `<p>Hello ${html(input.displayName)},</p><p>Complete your Dinodia Smart Living Company Portal invitation:</p><p><a href="${html(inviteUrl)}">Open the invitation</a></p><p>This one-use invitation expires at ${html(expires)}. If you did not request it, ignore this message.</p>`, Charset: 'UTF-8' },
+            Html: { Data: brandEmailHtml({ heading: 'Welcome to the Company Portal', paragraphs: [`Hello ${input.displayName}, complete your Dinodia Smart Living Company Portal invitation to get started.`],
+              button: { label: 'Open the invitation', url: inviteUrl }, note: `This one-use invitation expires on ${emailDate(input.expiresAt)}. If you did not request it, ignore this email.`,
+              footer: 'You are receiving this because you were invited to join Dinodia Smart Living staff.' }), Charset: 'UTF-8' },
           },
         },
       },
