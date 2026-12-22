@@ -58,7 +58,7 @@ function Frame({ children }: { children: ReactNode }) {
     <a className="dn-skip" href="#dn-main">Skip to main content</a>
     <header className="dn-shell-header">
       <div className="dn-shell-bar">
-        <Link className="dn-brand" href={"/installer/overview" as never}><span className="dn-brand-dot" aria-hidden="true" /><span><small>Dinodia</small>Staff portal</span></Link>
+        <Link className="dn-brand" href={"/installer/overview" as never}><img className="dn-brand-mark" src="/brand/logo-mark.svg" alt="" width={31} height={32} /><span><small>Dinodia</small>Staff portal</span></Link>
         <nav className="dn-nav" aria-label="Staff portal">
           {NAV.filter((item) => item.visible(role)).map((item) => <Link key={item.href} href={item.href as never} aria-current={item.match(pathname) ? "page" : undefined}>{item.label}</Link>)}
         </nav>

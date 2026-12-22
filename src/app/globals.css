@@ -49,7 +49,7 @@ a, button { -webkit-tap-highlight-color: transparent; }
 .dn-shell-header { position: sticky; top: 0; z-index: 30; background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }
 .dn-shell-bar { margin: 0 auto; display: flex; flex-wrap: wrap; max-width: 1180px; align-items: center; gap: 4px 12px; padding: 10px 16px 6px; }
 .dn-brand { white-space: nowrap; display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -0.01em; color: var(--text); text-decoration: none; }
-.dn-brand-dot { width: 12px; height: 12px; border-radius: 999px; background: var(--accent); }
+.dn-brand-mark { width: 31px; height: 32px; flex: none; }
 .dn-brand small { display: block; font-size: 11px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); line-height: 1; }
 .dn-nav { display: flex; gap: 4px; order: 3; width: 100%; overflow-x: auto; scrollbar-width: none; padding-bottom: 4px; }
 @media (min-width: 900px) { .dn-nav { order: 0; width: auto; margin-left: 12px; padding-bottom: 0; } .dn-shell-bar { flex-wrap: nowrap; padding: 10px 24px; } }
