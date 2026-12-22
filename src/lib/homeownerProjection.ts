@@ -54,7 +54,7 @@ export async function readHomeownerProjection(db: Prisma.TransactionClient, inpu
       },
       select: {
         id: true, originalName: true, overrideName: true, deviceType: true, manufacturer: true, model: true, protocol: true,
-        onlineState: true, lastSeenAt: true, lifecycle: true, installedAt: true, inventoryRevision: true,
+        onlineState: true, lastSeenAt: true, capabilitySummary: true, lifecycle: true, installedAt: true, inventoryRevision: true,
         radiatorTemperature: true, radiatorReadingAt: true,
         temperatureSamples: { where: { sourceObservedAt: { lte: now }, purgeAt: { gt: now } },
           orderBy: { sourceObservedAt: 'desc' }, take: 1,
@@ -101,7 +101,12 @@ export async function readHomeownerProjection(db: Prisma.TransactionClient, inpu
     const effectiveValidUntil = latestTemperature?.currentnessEndedAt && latestTemperature.currentnessEndedAt < latestTemperature.validUntil
       ? latestTemperature.currentnessEndedAt : latestTemperature?.validUntil;
     const readingFresh = latestTemperature?.analyticsPolicyVersion === 3 && Boolean(effectiveValidUntil && effectiveValidUntil > now) && readingAge >= 0;
+    const summary = device.capabilitySummary as { batteryReading?: { percent?: unknown } } | null;
+    const reportedBattery = summary?.batteryReading?.percent;
+    const batteryPercent = typeof reportedBattery === 'number' && reportedBattery >= 0 && reportedBattery <= 100
+      ? reportedBattery : null;
     return [{
+      batteryPercent,
       id: device.id, originalName: device.originalName, overrideName: device.overrideName,
       displayName: currentNativeDisplayName(device.originalName, device.overrideName),
       deviceType: device.deviceType, manufacturer: device.manufacturer, model: device.model, protocol: device.protocol,

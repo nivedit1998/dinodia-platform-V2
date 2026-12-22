@@ -174,7 +174,7 @@ export async function listHubInventory(query: HubInventoryQuery, db: Db = prisma
   };
 }
 
-export async function getHubInventoryDetail(hubId: string, db: Db = prisma, nowMs = Date.now()) {
+export async function getHubInventoryDetail(hubId: string, db: Db & Pick<PrismaClient, 'nativeDevice'> = prisma, nowMs = Date.now()) {
   if (!isUuid(hubId)) return null;
   const row = await db.hubInstallation.findUnique({
     where: { id: hubId },
@@ -189,12 +189,37 @@ export async function getHubInventoryDetail(hubId: string, db: Db = prisma, nowM
     },
   });
   if (!row) return null;
-  const [devices, areas] = await Promise.all([deviceCounts(db, [row.id]), areaCounts(db, [row.homeId])]);
-  const base = shapeHub(row, { propertyDevices: devices.get(row.id) ?? 0, activeAreas: areas.get(row.homeId) ?? 0 }, nowMs);
+  const [inventory, areas] = await Promise.all([
+    db.nativeDevice.findMany({
+      where: { hubInstallationId: row.id, homeId: row.homeId, managementClass: 'PROPERTY_DEVICE',
+        ownerMembershipId: null, lifecycle: { in: ['INSTALLED', 'VIEW_ONLY'] }, retiredAt: null },
+      select: { id: true, overrideName: true, originalName: true, physicalParentId: true, channelKey: true,
+        lastSeenAt: true, capabilitySummary: true,
+        assignments: { where: { validUntil: null, area: { status: 'ACTIVE' } }, select: { area: { select: { originalName: true, overrideName: true } } } } },
+      orderBy: [{ lastSeenAt: { sort: 'desc', nulls: 'last' } }, { id: 'asc' }],
+    }),
+    areaCounts(db, [row.homeId]),
+  ]);
+  const channels = new Set<string>();
+  const devices = inventory.flatMap((device) => {
+    const key = device.physicalParentId ? `${device.physicalParentId}:${device.channelKey ?? device.id}` : device.id;
+    if (channels.has(key)) return [];
+    channels.add(key);
+    const summary = device.capabilitySummary as { batteryReading?: { percent?: unknown } } | null;
+    const reported = summary?.batteryReading?.percent;
+    const batteryPercent = typeof reported === 'number' && reported >= 0 && reported <= 100 ? reported : null;
+    return [{
+      id: device.id, name: device.overrideName ?? device.originalName,
+      room: device.assignments.map(({ area }) => area.overrideName ?? area.originalName).sort().join(', ') || null,
+      batteryPercent, lowBattery: batteryPercent !== null && batteryPercent < 30, lastSeenAt: iso(device.lastSeenAt),
+    }];
+  }).sort((left, right) => (left.room ?? '').localeCompare(right.room ?? '') || left.name.localeCompare(right.name));
+  const base = shapeHub(row, { propertyDevices: devices.length, activeAreas: areas.get(row.homeId) ?? 0 }, nowMs);
   return {
     generatedAt: new Date(nowMs).toISOString(),
     hub: {
       ...base,
+      devices,
       home: { ...base.home, region: row.home?.region ?? null, country: row.home?.country ?? null, lifecycle: row.home?.lifecycle ?? null, installationStatus: row.home?.installationStatus ?? null },
       identity: { hubStateCode: row.state, installationGeneration: row.installationGeneration, createdAt: iso(row.createdAt), replacedAt: iso(row.replacedAt), revokedAt: iso(row.revokedAt) },
       replacement: {

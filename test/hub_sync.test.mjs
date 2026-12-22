@@ -376,3 +376,21 @@ test('the Stage 5 sync endpoint is inventoried as a machine-authenticated Native
   assert.match(source, /canReconcileHubSyncStream/);
   assert.match(source, /hub_sync_stream_reconciled/);
 });
+
+test('device inventory accepts optional timestamped battery percentages without changing legacy envelopes', () => {
+  const candidate = envelope();
+  const observedAt = '2026-10-04T12:00:00.000Z';
+  const inventory = {
+    osDeviceId: 'radiator', name: 'Radiator', areaId: null, protocol: 'zigbee',
+    deviceType: 'radiator', technicalLabel: 'Radiator', descriptorRevision: 1,
+    descriptorDigest: 'a'.repeat(64), available: true, observedAt,
+  };
+  candidate.events[0] = {
+    ...candidate.events[0], type: 'device.upsert', aggregateId: 'radiator', payload: inventory,
+  };
+  assert.equal(validateHubSyncEnvelope(candidate), true);
+  for (const percent of [0, 29, 30, 90, 100, -1, 101, '90', null]) {
+    candidate.events[0].payload = { ...inventory, batteryReading: { percent, observedAt } };
+    assert.equal(validateHubSyncEnvelope(candidate), typeof percent === 'number' && percent >= 0 && percent <= 100, String(percent));
+  }
+});

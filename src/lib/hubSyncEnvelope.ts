@@ -137,14 +137,21 @@ function validEvent(event: unknown): event is HubSyncEvent {
         && boundedText(payload.name, 160) && boundedText(payload.icon, 40);
     case 'area.tombstone':
       return exactKeys(payload, ['osAreaId', 'removedAt']) && boundedText(payload.osAreaId, 160) && validUtc(payload.removedAt);
-    case 'device.upsert':
-      return exactKeys(payload, ['osDeviceId', 'name', 'areaId', 'protocol', 'deviceType', 'technicalLabel', 'descriptorRevision', 'descriptorDigest', 'available', 'observedAt'])
+    case 'device.upsert': {
+      const required = ['osDeviceId', 'name', 'areaId', 'protocol', 'deviceType', 'technicalLabel', 'descriptorRevision', 'descriptorDigest', 'available', 'observedAt'];
+      const hasBatteryReading = Object.hasOwn(payload, 'batteryReading');
+      const battery = payload.batteryReading;
+      return exactKeys(payload, hasBatteryReading ? [...required, 'batteryReading'] : required)
+        && (!hasBatteryReading || (object(battery) && exactKeys(battery, ['percent', 'observedAt'])
+          && typeof battery.percent === 'number' && Number.isFinite(battery.percent)
+          && battery.percent >= 0 && battery.percent <= 100 && validUtc(battery.observedAt)))
         && boundedText(payload.osDeviceId, 160) && boundedText(payload.name, 160) && (payload.areaId === null || boundedText(payload.areaId, 160))
         && ['zigbee', 'matter', 'thread', 'hive', 'google_nest', 'unknown'].includes(String(payload.protocol))
         && boundedText(payload.deviceType, 120) && boundedText(payload.technicalLabel, 80)
         && Number.isSafeInteger(payload.descriptorRevision) && Number(payload.descriptorRevision) >= 1
         && typeof payload.descriptorDigest === 'string' && /^[a-f0-9]{64}$/i.test(payload.descriptorDigest)
         && typeof payload.available === 'boolean' && (payload.observedAt === null || validUtc(payload.observedAt));
+    }
     case 'device.tombstone':
       return (exactKeys(payload, ['osDeviceId', 'removedAt']) || exactKeys(payload, ['osDeviceId', 'removedAt', 'replacementOsDeviceId']))
         && boundedText(payload.osDeviceId, 160) && validUtc(payload.removedAt)

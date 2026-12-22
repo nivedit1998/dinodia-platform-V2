@@ -203,7 +203,8 @@
           "items": { "$ref": "#/$defs/control" },
           "maxItems": 64
         },
-        "descriptorRevision": { "type": "integer", "minimum": 0 }
+        "descriptorRevision": { "type": "integer", "minimum": 0 },
+        "batteryPercent": { "type": "number", "minimum": 0, "maximum": 100 }
       },
       "additionalProperties": false
     },

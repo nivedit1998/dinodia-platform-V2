@@ -11,6 +11,7 @@ import { lifecycleTone, listQueryFrom, onlineLabel, onlineTone, updateStatusLabe
 import type { HubListItem } from "../HubsClient";
 
 type Detail = HubListItem & {
+  devices?: Array<{ id: string; name: string; room: string | null; batteryPercent: number | null; lowBattery: boolean; lastSeenAt: string | null }>;
   home: HubListItem["home"] & { region: string | null; country: string | null; lifecycle: string | null; installationStatus: string | null };
   update: HubListItem["update"] & { trustState: string; busy: boolean; attemptId: string | null };
   identity: { hubStateCode: string; installationGeneration: number; createdAt: string | null; replacedAt: string | null; revokedAt: string | null };
@@ -114,6 +115,17 @@ export default function HubDetailClient({ hubId }: { hubId: string }) {
           { label: "Permanent property devices", value: <>{hub.counts.propertyDevices}<div className="dn-sub">Commissioned property devices on this Hub. Each channel counted once; tenant-private, removed and retired devices are excluded.</div></> },
           { label: "Active Home areas", value: hub.counts.activeAreas === null ? <>Not applicable<div className="dn-sub">This Hub is not currently speaking for the Home, so the Home’s areas are not attributed to it.</div></> : <>{hub.counts.activeAreas}<div className="dn-sub">Areas belong to the Home and include empty ones.</div></> },
         ]} />
+      </Card>
+      <Card label="Devices">
+        <h2 className="dn-hub-h2">Devices</h2>
+        {hub.devices?.length ? <div style={{ overflowX: "auto" }}><table>
+          <thead><tr><th scope="col">Room</th><th scope="col">Device</th><th scope="col">Battery level</th><th scope="col">Last seen</th></tr></thead>
+          <tbody>{hub.devices.map((device) => <tr key={device.id}>
+            <td>{device.room ?? "—"}</td><th scope="row">{device.name}</th>
+            <td>{device.batteryPercent === null ? "—" : `${device.batteryPercent}%`}{device.lowBattery && <> · Low battery</>}</td>
+            <td>{device.lastSeenAt ? <time dateTime={device.lastSeenAt}>{formatDateTime(device.lastSeenAt)}</time> : "—"}</td>
+          </tr>)}</tbody>
+        </table></div> : <p>No permanent property devices to show.</p>}
       </Card>
       {(hub.replacement.replaces || hub.replacement.replacedBy.length > 0) && <Card label="Replacement history">
         <h2 className="dn-hub-h2">Replacement history</h2>

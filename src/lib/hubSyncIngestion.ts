@@ -221,7 +221,7 @@ async function applyHubSyncEventInner(tx: Prisma.TransactionClient, input: SyncE
     const osDeviceId = String(payload.osDeviceId);
     const device = await tx.nativeDevice.findUnique({ where: { hubInstallationId_osDeviceId: { hubInstallationId, osDeviceId } }, select: {
       id: true, homeId: true, managementClass: true, lifecycle: true, descriptorRevision: true, descriptorDigest: true, protocol: true, originalName: true,
-      capabilitySummary: true, overrideName: true,
+      capabilitySummary: true, overrideName: true, lastSeenAt: true,
       assignments: { where: { validUntil: null }, select: { id: true, areaId: true, validFrom: true } },
     } });
     // OS discovery is not itself authority to decide whether an unknown device
@@ -254,6 +254,15 @@ async function applyHubSyncEventInner(tx: Prisma.TransactionClient, input: SyncE
     const priorSummary = device.capabilitySummary && typeof device.capabilitySummary === 'object' && !Array.isArray(device.capabilitySummary)
       ? device.capabilitySummary as Record<string, unknown> : {};
     const nextSummary: Record<string, unknown> = { ...priorSummary, protocol: payload.protocol, technicalLabel: payload.technicalLabel, descriptorDigest };
+    if (payload.batteryReading) {
+      const reading = payload.batteryReading as { percent: number; observedAt: string };
+      const batteryObservedAt = strictDate(reading.observedAt, now);
+      const previous = priorSummary.batteryReading as { observedAt?: string } | undefined;
+      const previousTime = Date.parse(previous?.observedAt ?? '');
+      if (!Number.isFinite(previousTime) || batteryObservedAt.getTime() > previousTime) {
+        nextSummary.batteryReading = { percent: reading.percent, observedAt: batteryObservedAt.toISOString() };
+      }
+    }
     if (descriptorChanged) {
       delete nextSummary.controlCatalog;
       delete nextSummary.alexaStateByControl;
@@ -270,7 +279,7 @@ async function applyHubSyncEventInner(tx: Prisma.TransactionClient, input: SyncE
       deviceType: String(payload.deviceType), descriptorRevision, descriptorDigest,
       capabilitySummary: nextSummary as Prisma.InputJsonValue,
       onlineState: payload.available === true ? 'ONLINE' : 'OFFLINE',
-      ...(observedAt ? { lastSeenAt: observedAt } : {}),
+      ...(observedAt && (!device.lastSeenAt || observedAt > device.lastSeenAt) ? { lastSeenAt: observedAt } : {}),
     } });
     const assignmentBoundary = strictDate(event.occurredAt, now);
     // A signed, trusted OFFLINE transition ends currentness for previously
