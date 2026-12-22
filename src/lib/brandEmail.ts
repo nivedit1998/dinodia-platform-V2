@@ -12,7 +12,7 @@ export const BRAND = {
   mono: "'SF Mono',Menlo,Consolas,monospace",
   site: 'https://dinodiasmartliving.com',
   // White background, so the black lettering stays readable when a mail app switches to dark mode.
-  logo: 'https://dinodiasmartliving.com/assets/brand/dinodia-logo-email.png',
+  logo: 'https://dinodiasmartliving.com/assets/brand/dinodia-mark-email.png',
 } as const;
 
 export type BrandEmail = {
@@ -62,7 +62,7 @@ export function brandEmailHtml(mail: BrandEmail): string {
   const long = (mail.code?.length ?? 0) > 8;
 
   const parts = [
-    row('padding-top:30px;', `<img src="${BRAND.logo}" width="240" height="42" alt="Dinodia Smart Living" style="display:block;border:0;width:240px;height:42px;font-size:18px;font-weight:800;color:${BRAND.ink};">`),
+    row('padding-top:30px;', `<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td style="padding-right:11px;"><img src="${BRAND.logo}" width="43" height="44" alt="" style="display:block;border:0;width:43px;height:44px;"></td><td style="font-family:${BRAND.font};font-size:21px;line-height:1.2;letter-spacing:-0.02em;color:${BRAND.ink};"><strong style="font-weight:700;">Dinodia</strong> Smart Living</td></tr></table>`),
     row(`padding-top:18px;`, `<h1 style="margin:0;font-size:28px;line-height:1.18;font-weight:800;letter-spacing:-.02em;color:${BRAND.ink};">${e(mail.heading)}</h1>`),
     lead ? paragraph(lead) : '',
     mail.code ? row('padding-top:22px;', table(box, `<tr><td align="center" style="padding:20px 14px;font-family:${BRAND.mono};font-weight:700;color:${BRAND.ink};${long ? 'font-size:18px;word-break:break-all;' : 'font-size:36px;letter-spacing:.28em;'}">${e(mail.code)}</td></tr>`)) : '',

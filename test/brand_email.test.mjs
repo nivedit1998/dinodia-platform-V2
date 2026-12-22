@@ -37,7 +37,7 @@ if (process.env.EMAIL_PREVIEW_DIR) for (const [name, mail] of Object.entries({ .
 
 test('every email uses the one Dinodia design', () => {
   for (const [name, mail] of Object.entries({ ...links, ...codes })) {
-    assert.ok(mail.html.includes(`src="${BRAND.logo}"`) && mail.html.includes('alt="Dinodia Smart Living"'), `${name} logo`);
+    assert.ok(mail.html.includes(`src="${BRAND.logo}"`) && mail.html.includes('Dinodia</strong> Smart Living'), `${name} logo`);
     assert.ok(mail.html.includes(BRAND.cream) && mail.html.includes(BRAND.font), `${name} theme`);
     assert.ok(mail.text.length > 40, `${name} plain text`);
     assert.ok(!/undefined|\[object|\d{4}-\d\d-\d\dT/.test(mail.html), `${name} has no placeholder or machine date`);
