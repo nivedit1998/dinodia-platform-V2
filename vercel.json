@@ -1,6 +1,7 @@
 {
   "framework": "nextjs",
   "regions": ["lhr1"],
+  "git": { "deploymentEnabled": { "main": false } },
   "crons": [
     { "path": "/api/cron/native-maintenance", "schedule": "0 3 * * *" }
   ]
