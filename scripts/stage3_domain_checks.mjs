@@ -16,13 +16,15 @@ if (!['127.0.0.1', 'localhost', '::1'].includes(directTarget.hostname) || !allow
 const temporary = fs.mkdtempSync(path.join(root, 'node_modules', '.cache', 'dinodia-stage3-service-test-'));
 const client = new PrismaClient({ datasourceUrl: directUrl });
 const result = spawnSync('npx', ['tsc', '--target', 'ES2022', '--module', 'commonjs', '--moduleResolution', 'node', '--esModuleInterop', '--skipLibCheck', '--strict', '--outDir', temporary,
-  'src/lib/nativeHomeContext.ts', 'src/lib/nativeInventory.ts', 'src/lib/nativeDisplayNames.ts', 'src/lib/nativeAreaAccess.ts', 'src/lib/nativeSchemaValidation.ts', 'src/lib/nativeSourceAliases.ts', 'src/lib/nativeSupportTickets.ts', 'src/lib/nativePreferences.ts', 'src/lib/nativeHomeDocuments.ts', 'src/lib/hubReplacementReconciliation.ts'], { cwd: root, encoding: 'utf8' });
+  'src/lib/nativeHomeContext.ts', 'src/lib/nativeInventory.ts', 'src/lib/nativeDisplayNames.ts', 'src/lib/nativeDisplayGroups.ts', 'src/lib/homeownerProjection.ts', 'src/lib/nativeAreaAccess.ts', 'src/lib/nativeSchemaValidation.ts', 'src/lib/nativeSourceAliases.ts', 'src/lib/nativeSupportTickets.ts', 'src/lib/nativePreferences.ts', 'src/lib/nativeHomeDocuments.ts', 'src/lib/hubReplacementReconciliation.ts'], { cwd: root, encoding: 'utf8' });
 if (result.status !== 0) throw new Error(`Stage 3 service compilation failed: ${(result.stdout + result.stderr).slice(-3000)}`);
 const require = createRequire(import.meta.url);
 const compiled = (file) => require(path.join(temporary, file));
 const { resolveNativeHomeContext } = compiled('nativeHomeContext.js');
 const { readNativeInventory } = compiled('nativeInventory.js');
 const { setTenantDeviceCustomerLabel } = compiled('nativeDisplayNames.js');
+const { nativeDisplayGroups } = compiled('nativeDisplayGroups.js');
+const { readHomeownerProjection } = compiled('homeownerProjection.js');
 const { setAreaOverrideName, setPropertyDeviceOverrideName } = compiled('nativePresentation.js');
 const { replaceTenantAreaGrants } = compiled('nativeAreaAccess.js');
 const { createNativeSupportTicket } = compiled('nativeSupportTickets.js');
@@ -163,6 +165,24 @@ try {
       invariant(areaPresentation.overrideName === 'Bedroom' && areaPresentation.originalName === 'Test area', 'area override preserves the OS source name');
       const restoredPresentation = await setAreaOverrideName(tx, { accountId: ownerAccount.id, membershipId: owner.id, homeId: home.id, areaId: area.id, expectedAreaRevision: areaPresentation.revision, expectedManagementRevision: areaPresentation.managementRevision, overrideName: null, now });
       invariant(restoredPresentation.overrideName === null && restoredPresentation.originalName === 'Test area', 'restoring an area name clears only the override');
+      const secondBedroom = additionalAreas[1];
+      const groupedArea = await setAreaOverrideName(tx, { accountId: ownerAccount.id, membershipId: owner.id, homeId: home.id, areaId: secondBedroom.id,
+        expectedAreaRevision: secondBedroom.revision, expectedManagementRevision: restoredPresentation.managementRevision, overrideName: ' bedroom ', now });
+      const groupProjection = nativeDisplayGroups([
+        { id: area.id, originalName: area.originalName, overrideName: 'Bedroom' },
+        { id: secondBedroom.id, originalName: secondBedroom.originalName, overrideName: groupedArea.overrideName },
+        { id: additionalAreas[2].id, originalName: additionalAreas[2].originalName, overrideName: null },
+      ]);
+      invariant(groupProjection.groups.length === 1 && groupProjection.groups[0].areaIds.length === 2
+        && groupProjection.areas.find((row) => row.id === area.id)?.id !== groupProjection.areas.find((row) => row.id === secondBedroom.id)?.id,
+      'equal normalized explicit area overrides group only in the projection and preserve two original Area identities');
+      const homeownerProjection = await readHomeownerProjection(tx, { accountId: ownerAccount.id, membershipId: owner.id, homeId: home.id, now });
+      invariant(homeownerProjection.membership.id === owner.id && homeownerProjection.membership.role === 'OWNER'
+        && homeownerProjection.areas.length === 13 && homeownerProjection.displayGroups.length === 1,
+      'selected homeowner projection returns authoritative Areas and ephemeral same-label groups');
+      invariant(homeownerProjection.devices.length === 1 && homeownerProjection.devices[0].id === propertyDevice.id
+        && !JSON.stringify(homeownerProjection).includes(tenantDevice.id) && !JSON.stringify(homeownerProjection).includes(otherPrivate.id),
+      'owner projection is filtered to permanent property devices before serialization and never reveals tenant-device identities');
       const propertyName = await setPropertyDeviceOverrideName(tx, { accountId: ownerAccount.id, membershipId: owner.id, homeId: home.id, deviceId: propertyDevice.id, expectedInventoryRevision: propertyDevice.inventoryRevision, overrideName: 'Hall light', now });
       invariant(propertyName.overrideName === 'Hall light' && propertyName.originalName === 'Property light', 'property device override retains source name');
 
