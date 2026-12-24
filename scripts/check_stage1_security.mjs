@@ -7,8 +7,8 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 
 const schema = read('prisma/schema.prisma');
 const stage1Migration = read('prisma/migrations/20260922000000_stage1_security_authorities/migration.sql');
-const osRoot = process.env.DINODIA_OS_ROOT || path.resolve(root, '../Dinodia OS');
-const edgeRoot = process.env.DINODIA_EDGE_ROOT || path.resolve(root, '../dinodia-edge-worker-V2');
+const osRoot = process.env.DINODIA_OS_ROOT || path.resolve(root, '../Hub OS');
+const edgeRoot = process.env.DINODIA_EDGE_ROOT || path.resolve(root, '../Cloudflare');
 const crossRepoAvailable = fs.existsSync(path.join(osRoot, 'src/server.js')) && fs.existsSync(path.join(edgeRoot, 'wrangler.toml'));
 const osServer = crossRepoAvailable ? fs.readFileSync(path.join(osRoot, 'src/server.js'), 'utf8') : '';
 const osConfig = crossRepoAvailable ? fs.readFileSync(path.join(osRoot, 'src/config.js'), 'utf8') : '';

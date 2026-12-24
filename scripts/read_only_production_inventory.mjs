@@ -71,7 +71,7 @@ export function validateReadOnlyProductionTargets({ databaseUrl, directUrl, targ
   return urls[1];
 }
 
-export function localTopology(sourceRoot, { edgeWorkerConfigPath = path.resolve(sourceRoot, "../dinodia-edge-worker-V2/wrangler.toml") } = {}) {
+export function localTopology(sourceRoot, { edgeWorkerConfigPath = path.resolve(sourceRoot, "../Cloudflare/wrangler.toml") } = {}) {
   const vercel = JSON.parse(fs.readFileSync(path.join(sourceRoot, "vercel.json"), "utf8"));
   const crons = Array.isArray(vercel.crons) ? vercel.crons : [];
   const expectedDaily = crons.length === 1

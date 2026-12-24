@@ -214,15 +214,15 @@ try {
   // contracts. Copy only the reviewed contract surfaces into an isolated
   // fixture; no dependency or local/secret material is imported.
   const crossRoot = path.join(tempRoot, '.cross-repository');
-  const osFixture = path.join(crossRoot, 'Dinodia OS');
-  const edgeFixture = path.join(crossRoot, 'dinodia-edge-worker-V2');
-  const iosFixture = path.join(crossRoot, 'dinodia-ios-app-V2');
-  copyCrossRepositoryTree(path.resolve(sourceRoot, '../Dinodia OS'), osFixture, ['src', 'public']);
-  copyCrossRepositoryFixture(path.resolve(sourceRoot, '../Dinodia OS'), osFixture, [
+  const osFixture = path.join(crossRoot, 'Hub OS');
+  const edgeFixture = path.join(crossRoot, 'Cloudflare');
+  const iosFixture = path.join(crossRoot, 'iOS App');
+  copyCrossRepositoryTree(path.resolve(sourceRoot, '../Hub OS'), osFixture, ['src', 'public']);
+  copyCrossRepositoryFixture(path.resolve(sourceRoot, '../Hub OS'), osFixture, [
     'package.json', 'package-lock.json', '.env.example',
   ]);
-  copyCrossRepositoryFixture(path.resolve(sourceRoot, '../dinodia-edge-worker-V2'), edgeFixture, ['wrangler.toml', 'src/index.ts']);
-  copyCrossRepositoryFixture(path.resolve(sourceRoot, '../dinodia-ios-app-V2'), iosFixture, [
+  copyCrossRepositoryFixture(path.resolve(sourceRoot, '../Cloudflare'), edgeFixture, ['wrangler.toml', 'src/index.ts']);
+  copyCrossRepositoryFixture(path.resolve(sourceRoot, '../iOS App'), iosFixture, [
     'Dinodia.xcodeproj/project.pbxproj',
     'Dinodia/Dinodia.entitlements',
     'Dinodia/Info.plist',

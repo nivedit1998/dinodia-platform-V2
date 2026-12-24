@@ -18,7 +18,7 @@ const [mode, rootArg, name] = args;
 const option = (flag) => { const index = args.indexOf(flag); return index >= 0 ? args[index + 1] : undefined; };
 if (!['check', 'migrate'].includes(mode) || !rootArg || !/^[0-9]{14}_[a-z0-9_]+$/.test(name ?? '')) throw new Error('usage: check|migrate PLATFORM_WORKTREE MIGRATION_NAME [--bridge-build dpl_...] [--expect-columns Table.col,...] [--env-file PATH]');
 const root = fs.realpathSync(rootArg);
-const envFile = option('--env-file') ?? '/Users/niveditgupta/Documents/Dinodia Smart Living/Tech Stack V2/dinodia-platform-V2/.env.local';
+const envFile = option('--env-file') ?? '/Users/niveditgupta/Documents/Dinodia Smart Living/Platform/.env.local';
 const require = createRequire(path.join(root, 'package.json'));
 const dotenv = require('dotenv');
 const { PrismaClient } = require(path.join(root, 'src/generated/prisma'));

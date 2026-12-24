@@ -12,7 +12,7 @@ const [mode = 'check', hubId, expectedBuild] = process.argv.slice(2);
 if (!['check', 'prepare', 'backfill', 'reads', 'prune', 'maintain'].includes(mode)
   || !/^[a-f0-9-]{36}$/i.test(hubId || '')) throw new Error('Usage: calendar_analytics_release.mjs MODE HUB_UUID EXPECTED_BUILD');
 const source = process.cwd(), require = createRequire(import.meta.url);
-const env = dotenv.parse(fs.readFileSync(path.resolve(source, '../../dinodia-platform-V2/.env.local')));
+const env = dotenv.parse(fs.readFileSync(path.resolve(source, '../../Platform/.env.local')));
 validateReadOnlyProductionTargets({ databaseUrl: env.DATABASE_URL, directUrl: env.DIRECT_URL,
   target: JSON.parse(fs.readFileSync('scripts/v2-target.json')) });
 const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();

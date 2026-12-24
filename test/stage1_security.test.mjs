@@ -8,7 +8,7 @@ import { assertMigrationDoesNotReferenceVolatileRuntimeTables, compareExistingTa
 
 const root = process.cwd();
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
-const osRoot = process.env.DINODIA_OS_ROOT || path.resolve(root, '..', 'Dinodia OS');
+const osRoot = process.env.DINODIA_OS_ROOT || path.resolve(root, '..', 'Hub OS');
 const readOs = (file) => fs.readFileSync(path.join(osRoot, file), 'utf8');
 const requireOsModule = (file) => createRequire(import.meta.url)(path.join(osRoot, file));
 
