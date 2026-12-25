@@ -21,7 +21,7 @@ function load(file) {
 }
 const calendar = load('src/lib/analyticsHistoryCalendar.ts');
 const contract = load('src/lib/dailyAnalyticsContract.ts');
-const hubRoot = process.env.DINODIA_OS_ROOT || path.resolve('../Hub OS');
+const hubRoot = process.env.DINODIA_OS_ROOT || path.resolve('../Hub OS/Prod');
 const hubCalendar = require(path.join(hubRoot, 'src/sync/analyticsCalendar.js'));
 const daily = require(path.join(hubRoot, 'src/sync/dailyAnalytics.js'));
 const source = { osDeviceId: 'device', osAreaId: 'area', category: 'RADIATOR', controlId: 'heat',

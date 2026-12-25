@@ -214,11 +214,11 @@ try {
   // contracts. Copy only the reviewed contract surfaces into an isolated
   // fixture; no dependency or local/secret material is imported.
   const crossRoot = path.join(tempRoot, '.cross-repository');
-  const osFixture = path.join(crossRoot, 'Hub OS');
+  const osFixture = path.join(crossRoot, 'Hub OS', 'Prod');
   const edgeFixture = path.join(crossRoot, 'Cloudflare');
   const iosFixture = path.join(crossRoot, 'iOS App');
-  copyCrossRepositoryTree(path.resolve(sourceRoot, '../Hub OS'), osFixture, ['src', 'public']);
-  copyCrossRepositoryFixture(path.resolve(sourceRoot, '../Hub OS'), osFixture, [
+  copyCrossRepositoryTree(path.resolve(sourceRoot, '../Hub OS/Prod'), osFixture, ['src', 'public']);
+  copyCrossRepositoryFixture(path.resolve(sourceRoot, '../Hub OS/Prod'), osFixture, [
     'package.json', 'package-lock.json', '.env.example',
   ]);
   copyCrossRepositoryFixture(path.resolve(sourceRoot, '../Cloudflare'), edgeFixture, ['wrangler.toml', 'src/index.ts']);

@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { assertAccountRelationshipLifecycle, assertStage2DecisionFixtures, assertPrototypeActionMatrixBindings, executeIndexedFixtureScenario, projectAutomationPropertyImpact, resolveInstallationRequestDecision, resolvePrototypeActionDecision, simulateClaimLifecycle } from '../scripts/dinodia_stage2_decisions.mjs';
 
 const root = path.join(process.cwd(), 'contracts/dinodia-v1');
-const osRoot = process.env.DINODIA_OS_ROOT || path.resolve(process.cwd(), '../Hub OS');
+const osRoot = process.env.DINODIA_OS_ROOT || path.resolve(process.cwd(), '../Hub OS/Prod');
 const require = createRequire(import.meta.url);
 const Ajv2020 = require('ajv/dist/2020.js');
 const ts = require('typescript');
