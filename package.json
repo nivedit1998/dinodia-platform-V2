@@ -4,6 +4,9 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "testsite": "node scripts/company_portal_fixture.mjs up",
+    "testsite:reload": "node scripts/company_portal_fixture.mjs restart",
+    "testsite:stop": "node scripts/company_portal_fixture.mjs down",
     "build": "prisma generate && next build --webpack",
     "start": "next start",
     "lint": "eslint src scripts --max-warnings=0",
