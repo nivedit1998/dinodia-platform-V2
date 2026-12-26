@@ -15,7 +15,10 @@ function isLoopback(host) {
 }
 
 const originalConnect = net.Socket.prototype.connect;
-net.Socket.prototype.connect = function guardedConnect(...args) {
+net.Socket.prototype.connect = function guardedConnect(...original) {
+  let args = original;
+  // net.connect, http(s) and tls hand over one normalized [options, callback] array.
+  if (Array.isArray(args[0])) args = args[0];
   const first = args[0];
   let options;
   if (first && typeof first === 'object') options = first;
@@ -29,7 +32,7 @@ net.Socket.prototype.connect = function guardedConnect(...args) {
     throw new Error('Stage 1 integration egress is restricted to loopback and disposable PostgreSQL');
   }
   record('ALLOWED', host, port);
-  return originalConnect.apply(this, args);
+  return originalConnect.apply(this, original);
 };
 
 if (typeof globalThis.fetch === 'function') {
