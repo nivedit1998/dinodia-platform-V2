@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { assertAccountRelationshipLifecycle, assertStage2DecisionFixtures, assertPrototypeActionMatrixBindings, executeIndexedFixtureScenario, projectAutomationPropertyImpact, resolveInstallationRequestDecision, resolvePrototypeActionDecision, simulateClaimLifecycle } from '../scripts/dinodia_stage2_decisions.mjs';
 
 const root = path.join(process.cwd(), 'contracts/dinodia-v1');
-const osRoot = process.env.DINODIA_OS_ROOT || path.resolve(process.cwd(), '../Hub OS/Prod');
+const osRoot = process.env.DINODIA_OS_ROOT || path.resolve(process.cwd(), '../../Hub OS/Prod');
 const require = createRequire(import.meta.url);
 const Ajv2020 = require('ajv/dist/2020.js');
 const ts = require('typescript');
@@ -400,7 +400,7 @@ test('Swift/Platform account-retention fixture taxonomy is anchored to the canon
 test('V2 iOS distribution decision is concrete, configured locally, and externally unclaimed', () => {
   const decisions = JSON.parse(fs.readFileSync(path.join(root, 'decisions.json'), 'utf8')).distribution;
   const identity = JSON.parse(fs.readFileSync(path.join(root, 'fixtures/ios-v2-distribution-identity.json'), 'utf8'));
-  const ios = process.env.DINODIA_IOS_ROOT || path.resolve(process.cwd(), '../iOS App');
+  const ios = process.env.DINODIA_IOS_ROOT || path.resolve(process.cwd(), '../../iOS App/Prod');
   const project = fs.readFileSync(path.join(ios, 'Dinodia.xcodeproj/project.pbxproj'), 'utf8');
   const entitlements = fs.readFileSync(path.join(ios, 'Dinodia/Dinodia.entitlements'), 'utf8');
   const info = fs.readFileSync(path.join(ios, 'Dinodia/Info.plist'), 'utf8');

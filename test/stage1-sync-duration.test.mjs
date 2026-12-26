@@ -41,7 +41,7 @@ test('oversized signed sync batches are explicitly rejected before opening the P
   const envelope = fs.readFileSync(new URL('../src/lib/hubSyncEnvelope.ts', import.meta.url), 'utf8');
   const processingLimit = Number(envelope.match(/HUB_SYNC_PROCESSING_MAX_EVENTS\s*=\s*(\d+)/)?.[1] || 0);
   assert.equal(processingLimit, 40);
-  const osRoot = process.env.DINODIA_OS_ROOT || fileURLToPath(new URL('../../Hub%20OS', import.meta.url));
+  const osRoot = process.env.DINODIA_OS_ROOT || fileURLToPath(new URL('../../../Hub%20OS/Prod', import.meta.url));
   const osOutbox = fs.readFileSync(path.join(osRoot, 'src/sync/syncOutbox.js'), 'utf8');
   const osLimit = Number(osOutbox.match(/SYNC_BATCH_MAX_EVENTS\s*=\s*(\d+)/)?.[1] || 0);
   assert.equal(osLimit, processingLimit, 'the Producer and authenticated receiver must enforce the same event cap');

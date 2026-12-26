@@ -11,6 +11,6 @@ test('negotiated V2 accepts custom definitions and the unchanged V1 schedule con
  assert.equal(v1(old),true);assert.equal(v2(old),true);
 });
 test('V2 fixture/schema copies are identical in the actual Hub and iOS consumers',()=>{
- for(const root of [(process.env.DINODIA_OS_ROOT||'../Hub OS/Prod')+'/test/fixtures/contracts/dinodia-automations-v2',(process.env.DINODIA_IOS_ROOT||'../iOS App')+'/DinodiaTests/Fixtures/DinodiaAutomationsV2',(process.env.DINODIA_IOS_ROOT||'../iOS App')+'/Dinodia/DebugFixtures/DinodiaAutomationsV2'])
+ for(const root of [(process.env.DINODIA_OS_ROOT||'../../Hub OS/Prod')+'/test/fixtures/contracts/dinodia-automations-v2',(process.env.DINODIA_IOS_ROOT||'../../iOS App/Prod')+'/DinodiaTests/Fixtures/DinodiaAutomationsV2',(process.env.DINODIA_IOS_ROOT||'../../iOS App/Prod')+'/Dinodia/DebugFixtures/DinodiaAutomationsV2'])
   for(const relative of ['schemas/automations-v2.schema.json','fixtures/automation-device-trigger-v2.json'])assert.deepEqual(fs.readFileSync(root+'/'+relative),fs.readFileSync('contracts/dinodia-automations-v2/'+relative));
 });

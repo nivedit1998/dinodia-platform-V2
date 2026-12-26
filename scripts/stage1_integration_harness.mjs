@@ -20,7 +20,7 @@ import { calendarAnalyticsDatabaseChecks } from './calendar_analytics_integratio
 import { universalStateAnalyticsIntegration } from './universal_state_analytics_integration.mjs';
 
 const root = process.cwd();
-const osRoot = process.env.DINODIA_OS_ROOT || path.resolve(root, '../Hub OS/Prod');
+const osRoot = process.env.DINODIA_OS_ROOT || path.resolve(root, '../../Hub OS/Prod');
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dinodia-stage1-integration-'));
 const outboundTargetFile = path.join(tempRoot, 'outbound-targets.log');
 fs.writeFileSync(outboundTargetFile, '', { mode: 0o600 });

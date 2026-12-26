@@ -11,7 +11,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const consumerRoots = Object.fromEntries([
   ['Hub OS', 'DINODIA_OS_ROOT'], ['iOS App', 'DINODIA_IOS_ROOT'],
   ['Alexa', 'DINODIA_ALEXA_ROOT'], ['Cloudflare', 'DINODIA_EDGE_ROOT'],
-].map(([name, variable]) => [name, path.resolve(process.env[variable] || path.resolve(root, '..', name === 'Hub OS' ? 'Hub OS/Prod' : name))]));
+].map(([name, variable]) => [name, path.resolve(process.env[variable] || path.resolve(root, '../..', ['Hub OS', 'iOS App'].includes(name) ? `${name}/Prod` : name))]));
 function consumerPath(relative, ...parts) {
   const match = /^\.\.\/([^/]+)(?:\/(.*))?$/.exec(relative);
   if (!match || !consumerRoots[match[1]]) throw new Error('Unknown contract consumer');
