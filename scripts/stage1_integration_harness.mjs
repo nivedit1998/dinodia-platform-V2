@@ -8098,8 +8098,31 @@ async function pendingInvitationRouteChecks(deliveryEnv) {
     fail('The partial closed-hour usage event was not included in the bounded signed outbox batch');
   }
   const partialReceiptCountBefore = await prisma.hubSyncReceipt.count({ where: { hubInstallationId: telemetryHubId } });
-  // Coverage outside the Area assignment is set aside rather than refused; that
-  // behaviour is covered by test/analytics_release_safety.test.mjs.
+  // Usage starting before the Area assignment, or crossing a move, must not block
+  // the stream and must never be attributed to an Area: the batch is accepted and
+  // that usage is kept only as unallocated evidence.
+  const partialHubBefore = await prisma.hubInstallation.findUniqueOrThrow({ where: { id: telemetryHubId },
+    select: { syncStreamId: true, syncAcceptedSequence: true } });
+  for (const [label, window] of [
+    ['beginning before its Area assignment', { validFrom: new Date(partialObservedAt.getTime() + 60_000), validUntil: null }],
+    ['crossing an Area movement boundary', { validFrom: new Date(partialObservedAt.getTime() - 86_400_000), validUntil: new Date(partialObservedAt.getTime() + 60_000) }],
+  ]) {
+    await prisma.deviceAreaAssignment.update({ where: { id: partialAssignment.id }, data: window });
+    const setAside = await machineRequest({ base, path: '/api/hub-agent/v2/sync', machineSecret: customerFixture.machineSecret,
+      body: { serial: customerFixture.identityOneSerial, identityGeneration: customerFixture.identityOneGeneration, ...partialBatch } });
+    const attributedRows = await prisma.nativeDeviceUsageBucket.count({ where: { deviceId: partialDevice.id } });
+    const evidence = await prisma.nativeAnalyticsUnallocated.findMany({ where: { deviceId: partialDevice.id }, select: { reason: true } });
+    if (setAside.response.status !== 200 || Number(setAside.body?.acceptedThroughSequence) !== Number(partialBatch.toSequence)
+      || attributedRows !== 0 || evidence.length < 1 || evidence.some((row) => row.reason !== 'hub_sync_area_assignment_invalid')) {
+      fail(`Usage ${label} was not accepted and set aside (${JSON.stringify({ status: setAside.response.status,
+        code: setAside.body?.errorCode, attributedRows, evidence })})`);
+    }
+    // Rewind only this disposable stream so the same signed batch can be replayed.
+    await prisma.nativeAnalyticsUnallocated.deleteMany({ where: { deviceId: partialDevice.id } });
+    await prisma.hubSyncReceipt.deleteMany({ where: { hubInstallationId: telemetryHubId, fromSequence: BigInt(partialBatch.fromSequence), toSequence: BigInt(partialBatch.toSequence) } });
+    await prisma.hubInstallation.update({ where: { id: telemetryHubId }, data: partialHubBefore });
+  }
+  console.log('[stage10:integration] PASS: usage before an Area assignment or crossing a move is accepted, set aside and never attributed');
   await prisma.deviceAreaAssignment.update({ where: { id: partialAssignment.id }, data: { validFrom: partialObservedAt, validUntil: null } });
   const partialAccepted = await machineRequest({ base, path: '/api/hub-agent/v2/sync', machineSecret: customerFixture.machineSecret,
     body: { serial: customerFixture.identityOneSerial, identityGeneration: customerFixture.identityOneGeneration, ...partialBatch } });

@@ -88,7 +88,9 @@ export async function roomPlaqueIntegration({ base, prisma, homeId, headers, own
     if(process.platform==='darwin') {
       const temp=fs.mkdtempSync(path.join(os.tmpdir(),'dinodia-plaque-decode-'));
       const file=path.join(temp,'synthetic.png');fs.writeFileSync(file,Buffer.from(print.body.plaques.find(p=>p.areaId===areaIds[0]).image.split(',')[1],'base64'),{mode:0o600});
-      const digest=execFileSync('swift',['scripts/decode_room_qr.swift',file],{encoding:'utf8'}).trim();assert.equal(digest,row.resolverHash);
+      const digest=execFileSync('swift',['scripts/decode_room_qr.swift',file],{encoding:'utf8'}).trim();
+      // Printed plaques open the HTTPS app page; the room reference travels in the fragment.
+      assert.equal(digest,crypto.createHash('sha256').update(`https://app.dinodiasmartliving.com/app/qr#code=${reference}`).digest('hex'));
       fs.unlinkSync(file);fs.rmdirSync(temp);
     }
     const secondPrint=await post(`/api/company/room-plaque-requests/${id}/print`,{expectedRevision:2},staff);assert.deepEqual(secondPrint.body,print.body);
