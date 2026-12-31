@@ -154,3 +154,38 @@ test('RB1 unrelated database failures remain retryable failures, never acknowled
   await assert.rejects(applyHubSyncEvent(tx, { homeId: 'home', hubInstallationId: 'hub', identityGeneration: 1,
     now: new Date(), event: { id: 'event', type: 'usage.bucket', payload: { osDeviceId: 'dev' } } }), error => error === outage);
 });
+
+test('usage from before a device was assigned to its Area is set aside, not left blocking the stream', async () => {
+  const { applyHubSyncEvent } = load('hubSyncIngestion');
+  const evidence = [];
+  const device = { id: 'device', homeId: 'home', managementClass: 'PROPERTY_DEVICE', ownerMembershipId: null, lifecycle: 'INSTALLED',
+    analyticsCategory: 'RADIATOR', descriptorRevision: 1, capabilitySummary: {} };
+  const tx = { deletionSecurityReceipt: { findMany: async () => [] }, $executeRawUnsafe: async () => 0,
+    nativeDevice: { findUnique: async () => device }, area: { findUnique: async () => ({ id: 'area' }) },
+    deviceAreaAssignment: { findFirst: async () => null }, nativeDeviceUsageBucket: { findUnique: async () => null },
+    nativeAnalyticsUnallocated: { findUnique: async () => null, create: async ({ data }) => evidence.push(data) } };
+  await applyHubSyncEvent(tx, { homeId: 'home', hubInstallationId: 'hub', identityGeneration: 1,
+    now: new Date('2026-10-23T10:20:00Z'), event: { id: 'event', type: 'usage.bucket', payload: {
+      osDeviceId: 'dev', osAreaId: 'a', analyticsCategory: 'RADIATOR', controlId: 'c', sourceGeneration: 1, revision: 1,
+      bucketStart: '2026-10-23T10:00:00Z', closedAt: null, onSeconds: 0, offSeconds: 0, unknownSeconds: 30,
+      coverageStartAt: '2026-10-23T10:10:00Z', coverageEndAt: '2026-10-23T10:10:30Z', purgeAt: '2027-10-23T10:00:00Z' } } });
+  assert.equal(evidence.length, 1);
+  assert.equal(evidence[0].reason, 'hub_sync_area_assignment_invalid');
+});
+
+test('a temperature reading from before the Area assignment is ignored without rejecting the stream', async () => {
+  const { applyHubSyncEvent } = load('hubSyncIngestion');
+  const device = { id: 'device', homeId: 'home', managementClass: 'PROPERTY_DEVICE', analyticsCategory: 'RADIATOR',
+    lifecycle: 'INSTALLED', descriptorRevision: 4, radiatorReadingAt: null,
+    capabilitySummary: { controlCatalog: { revision: 4, controls: [{ controlId: 't', semanticRole: 'ambient_temperature',
+      valueType: 'number', observable: true, maxStateValiditySeconds: 3600 }] } } };
+  const key = require('node:crypto').createHash('sha256').update(['dev', 't', '1', '2026-10-23T10:00:00.000Z'].join('\n'), 'utf8').digest('hex');
+  // Any write would throw, because this transaction offers no write methods.
+  const tx = { deletionSecurityReceipt: { findMany: async () => [] }, nativeDevice: { findUnique: async () => device },
+    area: { findUnique: async () => ({ id: 'area', status: 'ACTIVE' }) }, deviceAreaAssignment: { findFirst: async () => null },
+    nativeTemperatureSample: { findUnique: async () => null } };
+  await applyHubSyncEvent(tx, { homeId: 'home', hubInstallationId: 'hub', identityGeneration: 1,
+    now: new Date('2026-10-23T10:20:00Z'), event: { id: 'sample', type: 'temperature.sample', aggregateId: key,
+      payload: { osDeviceId: 'dev', osAreaId: 'a', controlId: 't', sourceGeneration: 1, sourceEventKey: key, temperature: 20,
+        sourceObservedAt: '2026-10-23T10:00:00.000Z', validUntil: '2026-10-23T10:30:00.000Z', quality: 'fresh', analyticsPolicyVersion: 3 } } });
+});

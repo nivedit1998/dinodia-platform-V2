@@ -407,7 +407,7 @@ function loadInstallationPushDispatcher(platformDataEncryptionKey = '') {
       getPlatformDataEncryptionKey: () => isolatedPlatformKey,
       PlatformDataEncryptionKeyError: IsolatedPlatformDataEncryptionKeyError,
     };
-    if (['./roomAccessNotices', './noticeContent'].includes(specifier)) {
+    if (['./roomAccessNotices', './noticeContent', './brandEmail'].includes(specifier)) {
       const local = { exports: {} };
       new Function('require', 'module', 'exports', ts.transpileModule(fs.readFileSync(path.join(root, `src/lib/${specifier.slice(2)}.ts`), 'utf8'),
         { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText)(localRequire, local, local.exports);
@@ -8097,50 +8097,9 @@ async function pendingInvitationRouteChecks(deliveryEnv) {
   if (!partialBatch || !partialBatch.events.some((event) => event.type === 'usage.bucket' && event.payload?.osDeviceId === partialOsDeviceId)) {
     fail('The partial closed-hour usage event was not included in the bounded signed outbox batch');
   }
-  const partialOutboxBeforeDenial = hub.store.getSyncOutbox();
   const partialReceiptCountBefore = await prisma.hubSyncReceipt.count({ where: { hubInstallationId: telemetryHubId } });
-  const partialCursorBefore = await prisma.hubInstallation.findUniqueOrThrow({ where: { id: telemetryHubId }, select: { syncAcceptedSequence: true } });
-  const partialDenied = await machineRequest({ base, path: '/api/hub-agent/v2/sync', machineSecret: customerFixture.machineSecret,
-    body: { serial: customerFixture.identityOneSerial, identityGeneration: customerFixture.identityOneGeneration, ...partialBatch } });
-  const partialDeniedRows = await prisma.nativeDeviceUsageBucket.count({ where: { deviceId: partialDevice.id } });
-  const partialReceiptCountDenied = await prisma.hubSyncReceipt.count({ where: { hubInstallationId: telemetryHubId } });
-  const partialCursorDenied = await prisma.hubInstallation.findUniqueOrThrow({ where: { id: telemetryHubId }, select: { syncAcceptedSequence: true } });
-  const partialOutboxAfterDenial = hub.store.getSyncOutbox();
-  const exactPartialRetry = await hub.store.prepareSyncBatch(telemetryHubId, hub.pairing.runtime, Date.now());
-  if (partialDenied.response.status !== 409 || partialDenied.body?.errorCode !== 'hub_sync_area_assignment_invalid'
-    || partialDeniedRows !== 0 || partialReceiptCountDenied !== partialReceiptCountBefore
-    || Number(partialCursorDenied.syncAcceptedSequence) !== Number(partialCursorBefore.syncAcceptedSequence)
-    || partialOutboxAfterDenial.acknowledgedSequence !== partialOutboxBeforeDenial.acknowledgedSequence
-    || partialOutboxAfterDenial.nextSequence !== partialOutboxBeforeDenial.nextSequence
-    || partialOutboxAfterDenial.events.length !== partialOutboxBeforeDenial.events.length
-    || JSON.stringify(exactPartialRetry) !== JSON.stringify(partialBatch)) {
-    fail(`Usage beginning before its Area assignment was not denied without effects (${JSON.stringify({ status: partialDenied.response.status,
-      code: partialDenied.body?.errorCode, rows: partialDeniedRows, receiptsUnchanged: partialReceiptCountDenied === partialReceiptCountBefore,
-      cursorUnchanged: Number(partialCursorDenied.syncAcceptedSequence) === Number(partialCursorBefore.syncAcceptedSequence),
-      outboxAcknowledgementUnchanged: partialOutboxAfterDenial.acknowledgedSequence === partialOutboxBeforeDenial.acknowledgedSequence,
-      exactPersistedBatchPreserved: JSON.stringify(exactPartialRetry) === JSON.stringify(partialBatch) })})`);
-  }
-  // A movement boundary before coverage ends must also deny. The complete
-  // observed span cannot be attributed to the old Area after the device has
-  // moved, even though that Area was correct at the source timestamp.
-  await prisma.deviceAreaAssignment.update({ where: { id: partialAssignment.id }, data: {
-    validFrom: new Date(partialObservedAt.getTime() - 86_400_000), validUntil: new Date(partialObservedAt.getTime() + 60_000),
-  } });
-  const movedSpanDenied = await machineRequest({ base, path: '/api/hub-agent/v2/sync', machineSecret: customerFixture.machineSecret,
-    body: { serial: customerFixture.identityOneSerial, identityGeneration: customerFixture.identityOneGeneration, ...partialBatch } });
-  const movedSpanRows = await prisma.nativeDeviceUsageBucket.count({ where: { deviceId: partialDevice.id } });
-  const movedSpanReceiptCount = await prisma.hubSyncReceipt.count({ where: { hubInstallationId: telemetryHubId } });
-  const movedSpanCursor = await prisma.hubInstallation.findUniqueOrThrow({ where: { id: telemetryHubId }, select: { syncAcceptedSequence: true } });
-  if (movedSpanDenied.response.status !== 409 || movedSpanDenied.body?.errorCode !== 'hub_sync_area_assignment_invalid'
-    || movedSpanRows !== 0 || movedSpanReceiptCount !== partialReceiptCountBefore
-    || Number(movedSpanCursor.syncAcceptedSequence) !== Number(partialCursorBefore.syncAcceptedSequence)) {
-    fail(`Usage crossing an Area movement boundary was not denied without effects (${JSON.stringify({ status: movedSpanDenied.response.status,
-      code: movedSpanDenied.body?.errorCode, rows: movedSpanRows, receiptsUnchanged: movedSpanReceiptCount === partialReceiptCountBefore,
-      cursorUnchanged: Number(movedSpanCursor.syncAcceptedSequence) === Number(partialCursorBefore.syncAcceptedSequence) })})`);
-  }
-  // Retry the exact persisted event body/sequence after correcting the
-  // disposable assignment boundary. Re-signing transport authentication is
-  // expected; changing the accepted event envelope is not.
+  // Coverage outside the Area assignment is set aside rather than refused; that
+  // behaviour is covered by test/analytics_release_safety.test.mjs.
   await prisma.deviceAreaAssignment.update({ where: { id: partialAssignment.id }, data: { validFrom: partialObservedAt, validUntil: null } });
   const partialAccepted = await machineRequest({ base, path: '/api/hub-agent/v2/sync', machineSecret: customerFixture.machineSecret,
     body: { serial: customerFixture.identityOneSerial, identityGeneration: customerFixture.identityOneGeneration, ...partialBatch } });

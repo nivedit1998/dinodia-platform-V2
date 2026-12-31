@@ -21,7 +21,10 @@ function strictDate(value: unknown, now: Date): Date {
   return parsed;
 }
 
-async function requireAreaAssignmentAt(tx: Prisma.TransactionClient, input: {
+// False for a reading taken while the device was not assigned to the Area (for
+// example before it was registered): the caller ignores it. Rejecting it would
+// block everything queued behind it on the Hub.
+async function assignedToAreaAt(tx: Prisma.TransactionClient, input: {
   homeId: string; deviceId: string; areaId: string; at: Date;
 }) {
   const assignment = await tx.deviceAreaAssignment.findFirst({ where: {
@@ -29,7 +32,7 @@ async function requireAreaAssignmentAt(tx: Prisma.TransactionClient, input: {
     validFrom: { lte: input.at },
     OR: [{ validUntil: null }, { validUntil: { gt: input.at } }],
   }, select: { id: true } });
-  if (!assignment) invalid('hub_sync_area_assignment_invalid', 'The device was not assigned to this area at the source observation time');
+  return Boolean(assignment);
 }
 
 async function requireAreaAssignmentForCoverage(tx: Prisma.TransactionClient, input: {
@@ -152,7 +155,9 @@ export async function applyHubSyncEvent(tx: Prisma.TransactionClient, input: Syn
     await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT analytics_usage_event');
     const code = error instanceof Stage1AuthError ? error.code : '';
     const reasons = new Set(['hub_sync_usage_generation_invalid', 'hub_sync_analytics_interval_invalid',
-      'hub_sync_analytics_control_invalid', 'hub_sync_analytics_interval_limit']);
+      'hub_sync_analytics_control_invalid', 'hub_sync_analytics_interval_limit',
+      // Coverage outside the Area assignment is kept as evidence, never attributed.
+      'hub_sync_area_assignment_invalid']);
     const dbError = error as { code?: string; meta?: { code?: string; message?: string; database_error?: string }; message?: string };
     const constraintMessage = String(dbError.meta?.database_error || dbError.meta?.message || dbError.message || '');
     // Prisma model writes can surface PL/pgSQL RAISE as an UnknownRequestError
@@ -160,8 +165,7 @@ export async function applyHubSyncEvent(tx: Prisma.TransactionClient, input: Syn
     const constraint = (dbError.code === 'P2004' || dbError.code === 'P2010' && dbError.meta?.code === '23514'
       || /\bE?23514\b/.test(constraintMessage))
       && /physical-device usage coverage cannot overlap|usage requires its exact authorized analytics interval|legacy usage requires authorized category coverage|analytics intervals cannot overlap/.test(constraintMessage);
-    if (!reasons.has(code) && !constraint
-      && !(code === 'hub_sync_area_assignment_invalid' && input.event.payload.analyticsIntervalId)) throw error;
+    if (!reasons.has(code) && !constraint) throw error;
     const { event, homeId, hubInstallationId } = input;
     const payload = event.payload;
     const device = await tx.nativeDevice.findUnique({ where: { hubInstallationId_osDeviceId: {
@@ -453,7 +457,7 @@ async function applyHubSyncEventInner(tx: Prisma.TransactionClient, input: SyncE
     if (event.aggregateId !== expectedAggregate) invalid('hub_sync_state_identity_invalid', 'The state observation identity is invalid');
     const area = await tx.area.findUnique({ where: { homeId_osAreaId: { homeId, osAreaId: String(payload.osAreaId) } }, select: { id: true, status: true } });
     if (!area || area.status !== 'ACTIVE') return;
-    await requireAreaAssignmentAt(tx, { homeId, deviceId: device.id, areaId: area.id, at: observedAt });
+    if (!await assignedToAreaAt(tx, { homeId, deviceId: device.id, areaId: area.id, at: observedAt })) return;
     const activeAssignment = await tx.deviceAreaAssignment.findFirst({ where: {
       homeId, deviceId: device.id, areaId: area.id, validUntil: null, area: { status: 'ACTIVE' },
     }, select: { id: true } });
@@ -725,7 +729,7 @@ async function applyHubSyncEventInner(tx: Prisma.TransactionClient, input: SyncE
     }
     const area = await tx.area.findUnique({ where: { homeId_osAreaId: { homeId, osAreaId: String(payload.osAreaId) } }, select: { id: true } });
     if (!area) invalid('hub_sync_temperature_area_invalid', 'The temperature observation area is not part of this home');
-    await requireAreaAssignmentAt(tx, { homeId, deviceId: device.id, areaId: area.id, at: observedAt });
+    if (!await assignedToAreaAt(tx, { homeId, deviceId: device.id, areaId: area.id, at: observedAt })) return;
     const recent = historicalSample || device.radiatorReadingAt && device.radiatorReadingAt.getTime() >= observedAt.getTime();
     await tx.nativeTemperatureSample.create({ data: {
       homeId, deviceId: device.id, areaId: area.id, sourceEventKey: String(payload.sourceEventKey),
