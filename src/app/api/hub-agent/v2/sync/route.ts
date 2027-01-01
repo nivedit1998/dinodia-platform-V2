@@ -10,7 +10,7 @@ import { suppressedSyncEvents } from '@/lib/deletionReferences';
 import { otaOffersEnabled } from '@/lib/hubUpdateOffers';
 import { reconcileHubUpdateOffers } from '@/lib/hubUpdateLifecycle';
 import { acknowledgeAppliedTenantPolicy } from '@/lib/hubTenantPolicyAcknowledgement';
-import { canReconcileHubSyncStream, HUB_SYNC_MAX_BODY_BYTES, HUB_SYNC_PROCESSING_MAX_EVENTS, hubSyncBodyHash, isInstallationBootstrapEvent, validateHubSyncEnvelope, type HubSyncEnvelope, type HubSyncEvent } from '@/lib/hubSyncEnvelope';
+import { canReconcileHubSyncStream, countUntrackedUsageAsUnknown, HUB_SYNC_MAX_BODY_BYTES, HUB_SYNC_PROCESSING_MAX_EVENTS, hubSyncBodyHash, isInstallationBootstrapEvent, validateHubSyncEnvelope, type HubSyncEnvelope, type HubSyncEvent } from '@/lib/hubSyncEnvelope';
 import { resolveNativeInstallationSyncMode } from '@/lib/nativeInstallationSyncMode';
 import { canonicalDigest, eventDigests, HUB_USAGE_CLOSURE_RECOVERY_ACTION, HUB_USAGE_CLOSURE_AUTH_ACTION, HUB_USAGE_CLOSURE_REJECTION_ACTION, recoveryNormalizedFingerprint, signedEnvelopeFingerprint } from '@/lib/hubUsageClosureRecovery';
 
@@ -62,6 +62,7 @@ export async function POST(request: Request) {
     const hub = await authenticateHub(request, raw, { maxBodyBytes: HUB_SYNC_MAX_BODY_BYTES });
     const { serial, identityGeneration, ...syncBody } = hub.body;
     const envelope = syncBody;
+    countUntrackedUsageAsUnknown(envelope);
     if (serial !== hub.identity.serialNumber || Number(identityGeneration) !== hub.identity.identityGeneration
       || !validateHubSyncEnvelope(envelope, raw) || envelope.hubInstallationId !== hub.installation.id) {
       throw new Stage1AuthError(400, 'hub_sync_envelope_invalid', 'The native sync envelope is invalid');

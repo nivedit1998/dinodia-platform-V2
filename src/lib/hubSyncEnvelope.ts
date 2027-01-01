@@ -296,6 +296,28 @@ function validEvent(event: unknown): event is HubSyncEvent {
   }
 }
 
+/**
+ * Released Hubs can lose track of a device for part of an hour or day and still
+ * report that coverage as continuous. Nothing was measured in the gap, so it is
+ * Unknown time. Counting it here, before validation, keeps the strict rule for
+ * everything else and stops one such record blocking the whole durable queue.
+ * It only ever adds Unknown seconds; an over-count is still refused.
+ */
+export function countUntrackedUsageAsUnknown(value: unknown): void {
+  if (!object(value) || !Array.isArray(value.events)) return;
+  for (const event of value.events) {
+    if (!object(event) || !object(event.payload)) continue;
+    const payload = event.payload;
+    if (event.type !== 'usage.bucket' && !(event.type === 'analytics.day' && payload.kind === 'USAGE')) continue;
+    const counters = [payload.onSeconds, payload.offSeconds, payload.unknownSeconds];
+    if (!validUtc(payload.coverageStartAt) || !validUtc(payload.coverageEndAt)
+      || !counters.every((seconds) => Number.isSafeInteger(seconds) && Number(seconds) >= 0)) continue;
+    const span = (Date.parse(String(payload.coverageEndAt)) - Date.parse(String(payload.coverageStartAt))) / 1000;
+    const missing = span - counters.reduce<number>((sum, seconds) => sum + Number(seconds), 0);
+    if (Number.isSafeInteger(missing) && missing > 0) payload.unknownSeconds = Number(payload.unknownSeconds) + missing;
+  }
+}
+
 export function validateHubSyncEnvelope(value: unknown, rawBody?: string): value is HubSyncEnvelope {
   if (rawBody !== undefined && Buffer.byteLength(rawBody, 'utf8') > HUB_SYNC_MAX_BODY_BYTES) return false;
   const baseKeys = ['schemaVersion', 'hubInstallationId', 'streamId', 'fromSequence', 'toSequence', 'events', 'queueDepth', 'acknowledgedCloudRevision', 'runtime', 'sentAt'];

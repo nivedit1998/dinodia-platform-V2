@@ -18,7 +18,7 @@ function loadTypeScript(relative) {
   return module.exports;
 }
 
-const { canReconcileHubSyncStream, isInstallationBootstrapEvent, validateHubSyncEnvelope } = loadTypeScript('src/lib/hubSyncEnvelope.ts');
+const { canReconcileHubSyncStream, countUntrackedUsageAsUnknown, isInstallationBootstrapEvent, validateHubSyncEnvelope } = loadTypeScript('src/lib/hubSyncEnvelope.ts');
 const { parseHubSyncOutboxReport, parseCloudflareTunnelStatus, currentCloudflareTunnelStatus } = loadTypeScript('src/lib/hubSyncTelemetry.ts');
 const { resolveNativeInstallationSyncMode } = loadTypeScript('src/lib/nativeInstallationSyncMode.ts');
 
@@ -310,6 +310,31 @@ test('usage buckets carry bounded absolute counters, calendar retention and no a
   const forgedAggregate = structuredClone(value);
   forgedAggregate.events[0].aggregateId = 'a'.repeat(64);
   assert.equal(validateHubSyncEnvelope(forgedAggregate), false);
+});
+
+test('time a released Hub did not track counts as Unknown, and nothing else about the record is relaxed', () => {
+  const value = envelope();
+  const payload = {
+    osDeviceId: 'device-1', osAreaId: 'room-1', analyticsCategory: 'RADIATOR', controlId: 'heat', sourceGeneration: 1,
+    bucketStart: '2026-12-31T16:00:00.000Z', coverageStartAt: '2026-12-31T16:00:00.000Z', coverageEndAt: '2026-12-31T16:17:38.000Z',
+    revision: 3, onSeconds: 0, offSeconds: 678, unknownSeconds: 0, closedAt: null, purgeAt: '2027-12-31T16:00:00.000Z',
+  };
+  value.events[0] = { id: '33333333-3333-4333-8333-333333333333', sequence: 1, type: 'usage.bucket', occurredAt: '2026-12-31T16:17:37.930Z', critical: false, payload,
+    aggregateId: createHash('sha256').update(['device-1', 'room-1', 'RADIATOR', 'heat', '1', String(Date.parse(payload.bucketStart))].join('|')).digest('hex') };
+  const check = (change) => { const copy = structuredClone(value); Object.assign(copy.events[0].payload, change);
+    countUntrackedUsageAsUnknown(copy); return { ok: validateHubSyncEnvelope(copy), payload: copy.events[0].payload }; };
+  assert.equal(validateHubSyncEnvelope(value), false, 'this record blocked a real queue');
+  const counted = check({});
+  assert.equal(counted.ok, true);
+  assert.deepEqual([counted.payload.onSeconds, counted.payload.offSeconds, counted.payload.unknownSeconds], [0, 678, 380]);
+  const closed = check({ coverageEndAt: '2026-12-31T17:00:00.000Z', closedAt: '2026-12-31T17:00:00.000Z', offSeconds: 3220 });
+  assert.equal(closed.ok, true); assert.equal(closed.payload.unknownSeconds, 380);
+  assert.equal(check({ offSeconds: 1058 }).payload.unknownSeconds, 0, 'a complete record is unchanged');
+  assert.equal(check({ offSeconds: 1059 }).ok, false, 'an over-count is still refused');
+  assert.equal(check({ coverageEndAt: '2026-12-31T16:17:38.500Z' }).ok, false);
+  assert.equal(check({ coverageEndAt: '2026-12-31T18:00:00.000Z' }).ok, false);
+  assert.equal(check({ offSeconds: -1 }).ok, false);
+  assert.doesNotThrow(() => { for (const odd of [null, [], { events: [null, { type: 'usage.bucket' }] }]) countUntrackedUsageAsUnknown(odd); });
 });
 
 test('temperature samples retain source freshness and automation outcomes are aggregate-only', () => {

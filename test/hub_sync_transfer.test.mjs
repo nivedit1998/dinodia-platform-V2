@@ -27,7 +27,7 @@ function routeFixture({ legacyReceipt = false, revoked = false, asks = false, hi
     '@/lib/hubUsageClosureRecovery':{canonicalDigest:()=>'digest',eventDigests:()=>[],recoveryNormalizedFingerprint:()=>'',signedEnvelopeFingerprint:()=>''},
     '@/lib/deletionReferences':{suppressedSyncEvents:async()=>new Set()},
     '@/lib/hubTenantPolicyAcknowledgement':{acknowledgeAppliedTenantPolicy:async()=>{}},
-    '@/lib/hubSyncEnvelope':{validateHubSyncEnvelope:()=>true,hubSyncBodyHash:()=> 'body',HUB_SYNC_MAX_BODY_BYTES:1048576,HUB_SYNC_PROCESSING_MAX_EVENTS:200},
+    '@/lib/hubSyncEnvelope':{countUntrackedUsageAsUnknown:()=>{},validateHubSyncEnvelope:()=>true,hubSyncBodyHash:()=> 'body',HUB_SYNC_MAX_BODY_BYTES:1048576,HUB_SYNC_PROCESSING_MAX_EVENTS:200},
     '@/lib/nativeInstallationSyncMode':{resolveNativeInstallationSyncMode:()=> 'ACTIVE'},
     '@/lib/hubUsageClosureRecovery':{},
   };
