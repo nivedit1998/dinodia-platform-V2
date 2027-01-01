@@ -7,6 +7,8 @@ import { useQueryState } from "../../_staff/useQueryState";
 import { Badge, Button, EmptyState, LinkButton, Notice, PageHeader, SelectField, Skeleton, TextField } from "../../_staff/ui";
 import { formatDateTime, formatRelative } from "../../_staff/portalCore";
 import { canViewHubInventory } from "../../../lib/companyHubInventoryCore";
+import type { HomePanelView } from "../../../lib/homePanelReport";
+import { HomePanels } from "../../_staff/HomePanels";
 import HubUpdatesPanel from "./HubUpdatesPanel";
 import { LIFECYCLE_OPTIONS, ONLINE_OPTIONS, lifecycleTone, onlineLabel, onlineTone, updateStatusLabel, updateStatusTone } from "../../_staff/hubInventoryView";
 
@@ -19,6 +21,7 @@ export type HubListItem = {
   installedOs: { display: string; internal: string | null; mapped: boolean; reported: boolean };
   update: { status: string; phase: string; reportedAt: string | null; attemptedReleaseId: string | null; resultCode: string | null };
   reportsAreLastKnown: boolean;
+  homePanels: HomePanelView;
   counts: { propertyDevices: number; activeAreas: number | null };
 };
 type ListBody = { items?: HubListItem[]; page?: number; totalPages?: number; total?: number; pageSize?: number; generatedAt?: string };
@@ -142,10 +145,11 @@ export default function HubsClient() {
       <div className="dn-hub-table-wrap">
         <table className="dn-hub-table">
           <caption className="dn-sr">Hubs, one row per Hub</caption>
-          <thead><tr><th scope="col">Hub / Home</th><th scope="col">Installed version</th><th scope="col">Connection</th><th scope="col">Devices</th><th scope="col">Areas</th><th scope="col">Latest update</th></tr></thead>
+          <thead><tr><th scope="col">Hub / Home</th><th scope="col">Installed version</th><th scope="col">Home Panel</th><th scope="col">Connection</th><th scope="col">Devices</th><th scope="col">Areas</th><th scope="col">Latest update</th></tr></thead>
           <tbody>{items.map((item) => <tr key={item.id}>
             <td><HomeCell item={item} listQuery={listQuery} /></td>
             <td><OsCell item={item} /></td>
+            <td><HomePanels view={item.homePanels} now={now} compact /></td>
             <td><LastOnline item={item} now={now} /></td>
             <td>{item.counts.propertyDevices}</td>
             <td>{item.counts.activeAreas === null ? <span className="dn-sub">Not applicable</span> : item.counts.activeAreas}</td>
@@ -157,6 +161,7 @@ export default function HubsClient() {
         <HomeCell item={item} listQuery={listQuery} />
         <dl className="dn-kv" style={{ marginTop: 12 }}>
           <div><dt>Installed version</dt><dd><OsCell item={item} /></dd></div>
+          <div><dt>Home Panel</dt><dd><HomePanels view={item.homePanels} now={now} compact /></dd></div>
           <div><dt>Connection</dt><dd><LastOnline item={item} now={now} /></dd></div>
           <div><dt>Permanent property devices</dt><dd>{item.counts.propertyDevices}</dd></div>
           <div><dt>Active Home areas</dt><dd>{item.counts.activeAreas === null ? "Not applicable" : item.counts.activeAreas}</dd></div>

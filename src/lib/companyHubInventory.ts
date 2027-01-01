@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient } from '../generated/prisma';
 import { prisma } from './prisma';
 import { formatHubOsVersion } from './hubOsVersion';
 import { parseHubSyncOutboxReport } from './hubSyncTelemetry';
+import { viewHomePanels } from './homePanelReport';
 import {
   HUB_ONLINE_WINDOW_MS, classifyUpdateReport, describeLifecycle, homeReference, iso, isUuid, onlineStateFor,
   type HubInventoryQuery,
@@ -23,13 +24,14 @@ const HUB_LIST_SELECT = {
   updaterTrustState: true, updatePhase: true, updateAttemptId: true, updateReleaseId: true, activeReleaseVersion: true,
   updateResultCode: true, updateStatusAt: true, updateBusy: true,
   home: { select: { city: true } },
+  manufacturingIdentity: { select: { identityGeneration: true } },
   activeForHomes: { select: { id: true }, take: 1 },
 } satisfies Prisma.HubInstallationSelect;
 type HubRow = Prisma.HubInstallationGetPayload<{ select: typeof HUB_LIST_SELECT }>;
 
 export type HubInventoryItem = ReturnType<typeof shapeHub>;
 
-function shapeHub(row: HubRow, counts: { propertyDevices: number; activeAreas: number }, now: number) {
+function shapeHub(row: HubRow, counts: { propertyDevices: number; activeAreas: number }, now: number, panelNames = false) {
   const lifecycle = describeLifecycle({
     lifecycleStatus: row.lifecycleStatus,
     activeForHome: row.activeForHomes.some((home) => home.id === row.homeId),
@@ -65,6 +67,8 @@ function shapeHub(row: HubRow, counts: { propertyDevices: number; activeAreas: n
       criticalBacklog: outbox && queueReport === 'FRESH' ? outbox.criticalBacklog : null,
     },
     installedOs: { display: version.display, internal: version.internal, mapped: version.mapped, reported: version.reported },
+    // Names are chosen by an installer, so only the detail page carries them.
+    homePanels: viewHomePanels({ ...row, identityGeneration: row.manufacturingIdentity.identityGeneration }, now, panelNames),
     update: {
       status: updateStatus,
       phase: row.updatePhase, trustState: row.updaterTrustState, busy: row.updateBusy,
@@ -214,7 +218,7 @@ export async function getHubInventoryDetail(hubId: string, db: Db & Pick<PrismaC
       batteryPercent, lowBattery: batteryPercent !== null && batteryPercent < 30, lastSeenAt: iso(device.lastSeenAt),
     }];
   }).sort((left, right) => (left.room ?? '').localeCompare(right.room ?? '') || left.name.localeCompare(right.name));
-  const base = shapeHub(row, { propertyDevices: devices.length, activeAreas: areas.get(row.homeId) ?? 0 }, nowMs);
+  const base = shapeHub(row, { propertyDevices: devices.length, activeAreas: areas.get(row.homeId) ?? 0 }, nowMs, true);
   return {
     generatedAt: new Date(nowMs).toISOString(),
     hub: {

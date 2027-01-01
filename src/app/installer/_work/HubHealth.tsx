@@ -3,6 +3,9 @@
 import { Badge, KeyValues, Notice } from "../../_staff/ui";
 import { formatDateTime, formatRelative, titleCase } from "../../_staff/portalCore";
 import type { Tone } from "../../_staff/portalCore";
+import type { HomePanelView } from "../../../lib/homePanelReport";
+import { HomePanels } from "../../_staff/HomePanels";
+import { noPanelsText } from "../../_staff/homePanelView";
 import { formatHubOsVersion } from "../../../lib/hubOsVersion";
 
 export type OperatorCredential = {
@@ -13,6 +16,7 @@ export type HubSyncStatus = {
   installation: { lifecycle: string; status: string; activeAreaCount: number; canComplete: boolean; blockReason: string | null };
   heartbeat: { state: "ONLINE" | "OFFLINE"; lastSeenAt: string | null };
   sync: { lastSuccessfulSyncAt: string | null; acceptedSequence: number; statusState: "UNKNOWN" | "FRESH" | "STALE"; statusReportedAt: string | null; queueDepth: number | null; errorCode: string | null; gapDetected: boolean | null; criticalBacklog: boolean | null; telemetryPaused: boolean | null; droppedTelemetryCount: number | null; cloudConfigurationRevision: number; acknowledgedCloudRevision: number };
+  homePanels?: HomePanelView | null;
   incidents: { openCount: number };
   replacement: { workflowHubIsCurrent: boolean; currentHubLifecycle: string; installationGeneration: number | null; liveDeviceCount: number; replacementCandidates: Array<{ id: string; generation: number; addedAt: string }>; disposition: string; activationState: string };
   update: { mode: "MANUAL"; automaticInstallEnabled: false; trustState: string; phase: string; attemptId: string | null; releaseId: string | null; activeReleaseVersion: string | null; resultCode: string | null; updatedAt: string | null; busy: boolean };
@@ -54,6 +58,9 @@ export function HubHealthPanel({ status, now }: { status: HubSyncStatus; now: nu
     <Group title="Installed Hub software" tone={displayVersion ? "info" : "neutral"} status={displayVersion ?? "Not reported"}>
       {update.updatedAt ? `Last updater report: ${formatDateTime(update.updatedAt)}.` : "No updater report received."}
       {displayVersion && reportedVersion !== displayVersion ? ` Internal version ${reportedVersion}.` : ""}
+    </Group>
+    <Group title="Home Panels" tone={noPanelsText(status.homePanels) ? "neutral" : "info"} status={noPanelsText(status.homePanels) ?? `${status.homePanels?.panels.length} paired`}>
+      {!noPanelsText(status.homePanels) && <HomePanels view={status.homePanels} now={now} />}
     </Group>
     <Group title="Updates" tone={update.busy ? "warning" : "neutral"} status={update.busy ? "Update in progress" : "Manual updates"}>
       Phase {update.phase.toLowerCase().replace(/_/g, " ")}; trust {update.trustState.toLowerCase().replace(/_/g, " ")}.

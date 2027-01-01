@@ -20,6 +20,7 @@ function routeFixture({ legacyReceipt = false, revoked = false, asks = false, hi
     '@/lib/hubCloudConfiguration':{buildHubCloudConfiguration:async()=>configuration,finalizeHubCloudConfiguration:(c,r)=>({...c,revision:r})},
     // The client is generated to src/generated/prisma; the route only needs its enums and error classes.
     '@prisma/client':require('../src/generated/prisma'),
+    '@/lib/homePanelReport':{keepHomePanels:(capabilities)=>capabilities},
     '@/lib/hubFloorplan':{asksForFloorplanVersion:()=>asks,floorplanHint:async()=>{hints++;return hint();}},
     '@/lib/hubSyncIngestion':{applyHubSyncEvent:async()=>{applied++;},assertUsageClosureRecoveryCurrent:async()=>{}},
     '@/lib/hubUpdateOffers':{otaOffersEnabled:()=>false},

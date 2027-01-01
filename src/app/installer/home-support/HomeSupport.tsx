@@ -9,11 +9,13 @@ import type { CallResult } from "../../_staff/StaffProvider";
 import { useQueryState } from "../../_staff/useQueryState";
 import { Badge, Button, Card, ConfirmDialog, EmptyState, Notice, PageHeader, SelectField, Skeleton, TextAreaField, TextField } from "../../_staff/ui";
 import type { ConfirmRequest } from "../../_staff/ui";
+import type { HomePanelView } from "../../../lib/homePanelReport";
+import { HomePanels } from "../../_staff/HomePanels";
 import { isPrivileged, titleCase } from "../../_staff/portalCore";
 import type { Tone } from "../../_staff/portalCore";
 
 type AccessRequest = { id: string; status: string; requestedScope: string; createdAt: string };
-type Ticket = { id: string; publicReference: string; category: string; status: string; homeId: string; description: string; accessRequests: AccessRequest[] };
+type Ticket = { id: string; publicReference: string; category: string; status: string; homeId: string; description: string; accessRequests: AccessRequest[]; homePanels: HomePanelView | null };
 type Preview = {
   homeId: string; managementRevision: number; eligible: boolean; actionAvailable: boolean; blockers: string[];
   home: null | { lifecycle: string; installationStatus: string; retainedAddress: string | null; activeAreaCount: number; permanentDevicesPreserved: number; privateDevicesRemoved: number; floorplanRegeneratedForSuccessor: boolean; inProgressInstallationWorkPreserved: number };
@@ -37,6 +39,7 @@ export default function HomeSupport() {
   const [homeFilter, setHomeFilter] = useQueryState("homeId", "");
   const [ticketFocus] = useQueryState("ticketId", "");
   const [tickets, setTickets] = useState<Ticket[]>([]);
+  const [fetchedAt, setFetchedAt] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [notice, setNotice] = useState<Msg | null>(null);
@@ -49,7 +52,7 @@ export default function HomeSupport() {
     const result: CallResult<{ tickets?: Ticket[] }> = await call("/api/company/support/tickets", undefined, { fallback: "Support tickets could not be loaded." });
     setLoading(false);
     if (!result.ok) { setLoadError(result.message); return; }
-    setLoadError(""); setTickets(result.body.tickets ?? []);
+    setLoadError(""); setFetchedAt(Date.now()); setTickets(result.body.tickets ?? []);
   }, [call]);
 
   // Initial data load: state is set after the awaited request, not synchronously.
@@ -122,6 +125,7 @@ export default function HomeSupport() {
       : <ul className="dn-list">{shown.map((ticket) => <li key={ticket.id} id={`ticket-${ticket.id}`}><Card label={`Ticket ${ticket.publicReference}`} attention={ticket.accessRequests.some((entry) => entry.status === "APPROVED")}>
         <div className="dn-row-between"><div><p className="dn-ref" style={{ margin: 0 }}>{ticket.publicReference}</p><h2 style={{ marginTop: 4 }}>{titleCase(ticket.category)}</h2></div><Badge tone="info">{titleCase(ticket.status)}</Badge></div>
         <p className="dn-sub">{ticket.description}</p>
+        {ticket.homePanels && <div className="dn-item" style={{ marginTop: 12 }}><h3 style={{ margin: "0 0 6px", fontSize: 14 }}>Home Panels</h3><HomePanels view={ticket.homePanels} now={fetchedAt} /></div>}
         {ticket.accessRequests.length > 0 && <ul className="dn-list" style={{ marginTop: 12 }} aria-label="Access requests">{ticket.accessRequests.map((entry) => <li key={entry.id} className="dn-item"><div className="dn-row-between"><span>{SCOPES[entry.requestedScope]?.split(" (")[0] ?? titleCase(entry.requestedScope)} <Badge tone={REQUEST_TONES[entry.status] ?? "neutral"}>{REQUEST_TEXT[entry.status] ?? titleCase(entry.status)}</Badge></span>
           {entry.status === "APPROVED" && <Button small variant="primary" loading={busy === `issue:${entry.id}`} loadingLabel="Issuing…" disabled={busy !== null && busy !== `issue:${entry.id}`} onClick={() => setConfirm({ title: "Issue a one-use code?", confirmLabel: "Issue code", body: <>This opens the hub&apos;s support page and shows a code that works once. Only do this while you are ready to use it for {ticket.publicReference}.</>, run: () => issueCode(ticket, entry.id) })}>Issue one-use code</Button>}
         </div></li>)}</ul>}

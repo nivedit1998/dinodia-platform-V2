@@ -3,6 +3,7 @@
 // (scripts/company_portal_fixture.mjs up). Loopback only; synthetic data only.
 //   node scripts/hub_inventory_journeys.mjs
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -272,6 +273,57 @@ await journey('H17 query plans on the synthetic data (recorded; no index propose
     hubPage: plan(`SELECT id FROM "HubInstallation" WHERE "lifecycleStatus"='ACTIVE' ORDER BY "serialNumberSnapshot", id LIMIT 25 OFFSET 0`),
   };
   assert.ok(evidence.plans.deviceCounts.length > 0);
+});
+
+await journey('H18 Home Panels: version and status in the list, names only in detail, and every kind of missing answer', async () => {
+  const listed = await list({ q: 'INV-', lifecycle: 'all', pageSize: '50' }, sessions.cxo);
+  const items = bySerial(listed.json.items);
+  for (const name of ['Hallway', 'Kitchen', 'Landing', 'Old hall', 'panel:']) assert.ok(!JSON.stringify(listed.json.items.map((item) => item.homePanels)).includes(name), name);
+  const online = items['INV-CURRENT-ONLINE'].homePanels;
+  assert.deepEqual(online.panels.map((panel) => [panel.version, panel.link, panel.software]), [['1.0.1', 'connected', 'UP_TO_DATE'], ['1.0.0', 'offline', 'UPDATE_WAITING']]);
+  assert.equal(online.lastKnown, false); assert.equal(items['INV-STALE-OFFLINE'].homePanels.lastKnown, true);
+  assert.equal(items['INV-NEVER-REPORTED'].homePanels.report, 'NOT_REPORTED');
+  assert.equal(items['INV-REPLACED-OLD'].homePanels.report, 'NOT_APPLICABLE'); assert.deepEqual(items['INV-REPLACED-OLD'].homePanels.panels, []);
+  assert.equal(items['INV-REPLACEMENT-NEW'].homePanels.report, 'REPORTED'); assert.deepEqual(items['INV-REPLACEMENT-NEW'].homePanels.panels, []);
+  assert.deepEqual((await detail(ids.online, sessions.cxo)).json.hub.homePanels.panels.map((panel) => panel.name), ['Hallway', 'Kitchen']);
+  const tickets = (slug) => http('/api/company/support/tickets', { cookie: sessions[slug] });
+  const mine = (await tickets('installer1')).json.tickets;
+  assert.deepEqual(mine.find((ticket) => ticket.publicReference === 'SUP-FIXT-0001').homePanels.panels.map((panel) => panel.name), ['Hallway']);
+  assert.ok(!(await tickets('installer2')).text.includes('Hallway'), 'another installer sees nothing of it');
+  const work = await prisma.companyOperationalWorkItem.findFirstOrThrow({ where: { publicReference: 'DIN-FIXT-0001' } });
+  const status = (slug) => http(`/api/installer/home-support/homes/${work.homeId}/os-access/status?workflowId=${work.id}`, { cookie: sessions[slug] });
+  assert.equal((await status('installer1')).json.homePanels.panels[0].software, 'UPDATE_WAITING');
+  assert.equal((await status('installer2')).status, 403); assert.ok(!(await status('installer2')).text.includes('Hallway'));
+});
+await journey('H19 Home Panels: only signed heartbeats write the list; sync, old batches and bad reports cannot', async () => {
+  const sha = (value) => crypto.createHash('sha256').update(value).digest('hex');
+  const serial = 'INV-CURRENT-ONLINE'; const key = sha('fixture-machine');
+  await prisma.hubCredentialVersion.create({ data: { hubInstallationId: ids.online, version: 1, purpose: 'machine-credential', state: 'ACTIVE', tokenHash: key } });
+  const signed = async (route, body) => {
+    const raw = JSON.stringify({ serial, identityGeneration: 1, ...body }); const timestamp = String(Date.now()); const nonce = crypto.randomUUID();
+    const signature = crypto.createHmac('sha256', key).update(['POST', route, timestamp, nonce, sha(raw)].join('\n')).digest('base64url');
+    const response = await fetch(`${base}${route}`, { method: 'POST', body: raw, headers: { 'content-type': 'application/json', 'x-dinodia-machine-version': '1', 'x-dinodia-machine-signature': signature, 'x-dinodia-hub-timestamp': timestamp, 'x-dinodia-hub-nonce': nonce, 'x-dinodia-body-sha256': sha(raw) } });
+    return { status: response.status, text: await response.text() };
+  };
+  const report = (...names) => ({ schemaVersion: 1, panels: names.map((name, i) => ({ panelId: `panel:00000000-0000-4000-8000-00000000000${i}`, name, reportedVersion: '1.0.1', state: 'connected', lastSeenAt: new Date().toISOString(), carriedVersion: '1.0.1' })) });
+  const runtime = (homePanels) => ({ kind: 'dinodia_os', version: 'test', capabilities: { syncV2: true, ...(homePanels === undefined ? {} : { homePanels }) } });
+  const heartbeat = (homePanels) => signed('/api/hub-agent/v2/heartbeat', { hubRuntime: runtime(homePanels) });
+  const current = await prisma.hubInstallation.findUniqueOrThrow({ where: { id: ids.online } });
+  const streamId = crypto.randomUUID(); await prisma.hubInstallation.update({ where: { id: ids.online }, data: { syncStreamId: streamId } }); const cursor = Number(current.syncAcceptedSequence);
+  const sync = (homePanels) => signed('/api/hub-agent/v2/sync', { schemaVersion: 1, hubInstallationId: ids.online, streamId, fromSequence: cursor + 1, toSequence: cursor, events: [], queueDepth: 0, acknowledgedCloudRevision: 0, runtime: runtime(homePanels), sentAt: new Date().toISOString() });
+  const shown = async () => (await detail(ids.online, sessions.cxo)).json.hub.homePanels;
+  const names = async () => (await shown()).panels.map((panel) => panel.name);
+  const ok = (result) => assert.equal(result.status, 200, result.text);
+  ok(await heartbeat(report('Hall A'))); assert.deepEqual(await names(), ['Hall A']);
+  ok(await sync(undefined)); assert.deepEqual(await names(), ['Hall A'], 'an ordinary sync keeps it');
+  ok(await sync(report('Old batch'))); assert.deepEqual(await names(), ['Hall A'], 'a sync cannot bring an old list back');
+  for (let round = 0; round < 12; round += 1) {
+    const results = await Promise.all([sync(report('Old batch')), heartbeat(report(`Round ${round}`)), sync(undefined)]);
+    ok(results[1]); assert.deepEqual(await names(), [`Round ${round}`], `sync and heartbeat together, round ${round}`);
+  }
+  ok(await heartbeat({ schemaVersion: 1, panels: [{ name: 'broken' }] })); assert.equal((await shown()).report, 'UNREADABLE', 'the heartbeat still counts');
+  ok(await heartbeat(report())); assert.deepEqual(await shown(), { report: 'REPORTED', lastKnown: false, panels: [] });
+  ok(await heartbeat(report('Hall A'))); ok(await heartbeat(undefined)); assert.equal((await shown()).report, 'NOT_REPORTED', 'an older Hub version clears it');
 });
 
 await prisma.$disconnect();

@@ -109,6 +109,8 @@ async function seed(s) {
         ...(opts.local ? { lanEndpointState: 'CURRENT', lanEndpointReportedAt: iso(-30_000), lanEndpointRevision: 3, lanEndpointIdentityGeneration: mi.identityGeneration } : {}),
       } });
     }
+    const panelReport = { homePanels: { receivedAt: iso(-60_000).toISOString(), identityGeneration: 1, panels: [{ panelId: 'panel:00000000-0000-4000-8000-000000000001',
+      name: 'Hallway', reportedVersion: '1.0.0', state: 'connected', lastSeenAt: iso(-62_000).toISOString(), carriedVersion: '1.0.1' }] } };
     const addr = (n, street) => ({ addressLine1: `${n} ${street}`, city: 'Fixtureville', postcode: 'FX1 1AA', country: 'GB' });
     const homeA = await prisma.home.create({ data: addr(12, 'Elm Road (synthetic)') });
     const homeB = await prisma.home.create({ data: addr(7, 'Birch Court (synthetic)') });
@@ -125,6 +127,7 @@ async function seed(s) {
     const ownerD = await owner(homeD, 'owner-d', 'Dee Owner (synthetic)');
     const hubA = await hub('FIXT-HUB-A001', homeA, { recent: true, secure: true, baseUrl: 'http://127.0.0.1:4999', local: true });
     const hubB = await hub('FIXT-HUB-B002', homeB, { recent: false });
+    await prisma.hubInstallation.update({ where: { id: hubA.id }, data: { capabilitySummary: panelReport } });
     await prisma.home.update({ where: { id: homeA.id }, data: { activeHubInstallationId: hubA.id } });
     await prisma.home.update({ where: { id: homeB.id }, data: { activeHubInstallationId: hubB.id } });
     const work = (ref, kind, assignee, home, hubInst, reason, state = 'ASSIGNED') => prisma.companyOperationalWorkItem.create({ data: { publicReference: ref, kind, assignedEmployeeId: assignee.id, createdByEmployeeId: ops.id, reason, state, homeId: home?.id ?? null, hubInstallationId: hubInst?.id ?? null, certifiedSerialNumber: hubInst?.serialNumberSnapshot ?? null } });

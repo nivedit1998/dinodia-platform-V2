@@ -10,6 +10,9 @@ export async function seedHubInventory({ prisma, encryptionPublicKey, now = Date
   let n = 0;
   const outbox = (queueDepth) => ({ nativeSyncOutbox: { queueDepth, gapDetected: false, criticalBacklog: false, telemetryPaused: false, droppedTelemetryCount: 0, lastErrorCode: null } });
 
+  const panels = (list, receivedAt = -60_000) => ({ homePanels: { receivedAt: at(receivedAt).toISOString(), identityGeneration: 1, panels: list.map(([name, reportedVersion, state, seen], i) => ({
+    panelId: `panel:00000000-0000-4000-8000-00000000000${i}`, name, reportedVersion, state, lastSeenAt: seen === null ? null : at(seen).toISOString(), carriedVersion: '1.0.1' })) } });
+
   async function home(label, extra = {}) {
     return prisma.home.create({ data: { addressLine1: `SECRET-STREET ${label}`, city: `City-${label}`, region: `Region-${label}`, postcode: 'SECRET-POSTCODE', country: 'GB', ...extra } });
   }
@@ -29,7 +32,7 @@ export async function seedHubInventory({ prisma, encryptionPublicKey, now = Date
   // 1. Current, online, current software, with every counting edge case on one Hub.
   const homeAlder = await home('ALDER', { addressStatus: 'VERIFIED', timezone: 'Europe/London' });
   const hubOnline = await hub('INV-CURRENT-ONLINE', homeAlder, {
-    lastSeenAt: at(-60_000), lastSuccessfulSyncAt: at(-90_000), syncAcceptedSequence: 9001n, capabilitySummary: outbox(3), lastQueueDepth: 3,
+    lastSeenAt: at(-60_000), lastSuccessfulSyncAt: at(-90_000), syncAcceptedSequence: 9001n, capabilitySummary: { ...outbox(3), ...panels([['Hallway', '1.0.1', 'connected', -62_000], ['Kitchen', '1.0.0', 'offline', -7_200_000]]) }, lastQueueDepth: 3,
     updaterTrustState: 'READY', updatePhase: 'active', updateReleaseId: 'rel-2.0.2-fixture', activeReleaseVersion: '2.0.2', updateStatusAt: at(-7_200_000), updateAttemptId: 'attempt-fixture-1',
   });
   const homeOwner = await prisma.customerAccount.create({ data: { displayName: 'Owner Synthetic', username: 'inv-owner', usernameNormalized: 'inv-owner', email: 'inv-owner@portal-fixture.test', emailNormalized: 'inv-owner@portal-fixture.test', passwordHash: 'not-a-real-hash' } });
@@ -64,7 +67,7 @@ export async function seedHubInventory({ prisma, encryptionPublicKey, now = Date
   // 2. Current but silent for days, reporting the stale 2.0.0 while its last attempt targeted 2.0.2 and failed.
   const homeBirch = await home('BIRCH');
   const hubStale = await hub('INV-STALE-OFFLINE', homeBirch, {
-    lastSeenAt: at(-3 * 86_400_000), lastSuccessfulSyncAt: at(-3 * 86_400_000 - 600_000), capabilitySummary: outbox(40), lastQueueDepth: 40,
+    lastSeenAt: at(-3 * 86_400_000), lastSuccessfulSyncAt: at(-3 * 86_400_000 - 600_000), capabilitySummary: { ...outbox(40), ...panels([['Landing', '1.0.1', 'connected', -3 * 86_400_000]], -3 * 86_400_000) }, lastQueueDepth: 40,
     updaterTrustState: 'READY', updatePhase: 'failed', updateReleaseId: 'rel-2.0.2-fixture', updateAttemptId: 'attempt-fixture-2', activeReleaseVersion: '2.0.0', updateResultCode: 'health_check_failed', updateStatusAt: at(-3 * 86_400_000),
   });
   await prisma.home.update({ where: { id: homeBirch.id }, data: { activeHubInstallationId: hubStale.id } });
@@ -86,8 +89,8 @@ export async function seedHubInventory({ prisma, encryptionPublicKey, now = Date
 
   // 5. A replaced Hub and the Hub that replaced it (both on the same Home).
   const homeDogwood = await home('DOGWOOD');
-  const hubOld = await hub('INV-REPLACED-OLD', homeDogwood, { lifecycleStatus: 'REPLACED', state: 'REVOKED', replacedAt: at(-86_400_000), lastSeenAt: at(-5 * 86_400_000) });
-  const hubNew = await hub('INV-REPLACEMENT-NEW', homeDogwood, { installationGeneration: 2, replacesHubInstallationId: hubOld.id, lastSeenAt: at(-45_000), lastSuccessfulSyncAt: at(-50_000), activeReleaseVersion: '2.0.1', updatePhase: 'idle', updaterTrustState: 'READY', updateStatusAt: at(-3_600_000) });
+  const hubOld = await hub('INV-REPLACED-OLD', homeDogwood, { lifecycleStatus: 'REPLACED', state: 'REVOKED', replacedAt: at(-86_400_000), lastSeenAt: at(-5 * 86_400_000), capabilitySummary: panels([['Old hall', '1.0.0', 'connected', -5 * 86_400_000]]) });
+  const hubNew = await hub('INV-REPLACEMENT-NEW', homeDogwood, { installationGeneration: 2, replacesHubInstallationId: hubOld.id, lastSeenAt: at(-45_000), lastSuccessfulSyncAt: at(-50_000), capabilitySummary: panels([]), activeReleaseVersion: '2.0.1', updatePhase: 'idle', updaterTrustState: 'READY', updateStatusAt: at(-3_600_000) });
   await prisma.home.update({ where: { id: homeDogwood.id }, data: { activeHubInstallationId: hubNew.id } });
   await device(hubOld, homeDogwood, 'inv-old-retired', { lifecycle: 'RETIRED', retiredAt: at(-86_400_000) });
   await device(hubNew, homeDogwood, 'inv-new-light');

@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { authErrorResponse, Stage1AuthError } from '@/lib/stage1Auth';
 import { authenticateHub } from '@/lib/stage1HubAuth';
 import { buildHubCloudConfiguration, finalizeHubCloudConfiguration } from '@/lib/hubCloudConfiguration';
+import { keepHomePanels } from '@/lib/homePanelReport';
 import { asksForFloorplanVersion, floorplanHint } from '@/lib/hubFloorplan';
 import { applyHubSyncEvent, assertUsageClosureRecoveryCurrent } from '@/lib/hubSyncIngestion';
 import { suppressedSyncEvents } from '@/lib/deletionReferences';
@@ -353,6 +354,10 @@ export async function POST(request: Request) {
             ...(envelope.usageClosureRecovery ? { usageClosureRecoveryAccepted: true, acceptedBodyHash: bodyHash } : {}),
           };
 
+          // Read inside this serializable transaction: a heartbeat that lands meanwhile makes it start again, so neither can undo the other.
+          const [{ homePanels } = { homePanels: null }] = await tx.$queryRaw<Array<{ homePanels: unknown }>>`
+            SELECT "capabilitySummary"->'homePanels' AS "homePanels" FROM "HubInstallation" WHERE id = ${current.id}::uuid`;
+          const capabilities = keepHomePanels(envelope.runtime.capabilities as Record<string, unknown>, homePanels) as Prisma.InputJsonValue;
           if (envelope.events.length) {
             if (streamReconciled) {
               await tx.auditEvent.create({ data: {
@@ -382,7 +387,7 @@ export async function POST(request: Request) {
               lastSyncErrorCode: null,
               ...syncStatusUpdate,
               runtimeVersion: String(envelope.runtime.version).slice(0, 120),
-              capabilitySummary: envelope.runtime.capabilities as Prisma.InputJsonValue,
+              capabilitySummary: capabilities,
             } });
             if (advanced.count !== 1) throw new Stage1AuthError(409, 'hub_sync_cursor_race', 'A concurrent sync batch advanced the hub cursor');
             await tx.hubSyncReceipt.create({ data: { hubInstallationId: current.id, streamId: envelope.streamId, fromSequence: from, toSequence: to, bodyHash, response: Object.fromEntries(Object.entries(response).filter(([key]) => key !== 'configuration')), acceptedAt: now, expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000) }, select: { id: true } });
@@ -392,7 +397,7 @@ export async function POST(request: Request) {
               cloudConfigurationRevision, cloudConfigurationChecksum: configuration.checksum,
               lastQueueDepth: envelope.queueDepth, lastSyncErrorCode: null,
               ...syncStatusUpdate,
-              runtimeVersion: String(envelope.runtime.version).slice(0, 120), capabilitySummary: envelope.runtime.capabilities as Prisma.InputJsonValue,
+              runtimeVersion: String(envelope.runtime.version).slice(0, 120), capabilitySummary: capabilities,
             }, select: { id: true } });
           }
           await acknowledgeAppliedTenantPolicy(tx, {

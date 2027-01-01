@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireEmployee, Stage1AuthError, authErrorResponse } from '@/lib/stage1Auth';
 import { parseHubSyncOutboxReport } from '@/lib/hubSyncTelemetry';
+import { viewHomePanels } from '@/lib/homePanelReport';
 
 export const dynamic = 'force-dynamic';
 
@@ -26,7 +27,7 @@ export async function GET(request: Request, context: { params: Promise<{ homeId:
     }
     const [rows, hub, home, liveDeviceCount, openIncidentCount, activeAreaCount, replacementCandidates, otherActiveHubCount, activeMembershipCount] = await Promise.all([
       prisma.hubCredentialVersion.findMany({ where: { hubInstallationId: work.hubInstallationId, purpose: 'operator-credential' }, orderBy: { version: 'desc' }, select: { version: true, purpose: true, state: true, issuedAt: true, deliveredAt: true, acknowledgedAt: true, activatedAt: true, graceUntil: true, revokedAt: true, deliveryAttempts: true } }),
-      prisma.hubInstallation.findFirst({ where: { id: work.hubInstallationId, homeId }, select: { id: true, state: true, lifecycleStatus: true, installationGeneration: true, cloudUrlVerifiedAt: true, remoteVerificationAt: true, lastSeenAt: true, lastSuccessfulSyncAt: true, syncAcceptedSequence: true, lastQueueDepth: true, lastSyncErrorCode: true, syncGapDetected: true, syncCriticalBacklog: true, syncTelemetryPaused: true, syncDroppedTelemetryCount: true, capabilitySummary: true, cloudConfigurationRevision: true, acknowledgedCloudRevision: true, updaterTrustState: true, updatePhase: true, updateAttemptId: true, updateReleaseId: true, activeReleaseVersion: true, updateResultCode: true, updateStatusAt: true, updateBusy: true } }),
+      prisma.hubInstallation.findFirst({ where: { id: work.hubInstallationId, homeId }, select: { id: true, state: true, lifecycleStatus: true, installationGeneration: true, cloudUrlVerifiedAt: true, remoteVerificationAt: true, lastSeenAt: true, lastSuccessfulSyncAt: true, syncAcceptedSequence: true, lastQueueDepth: true, lastSyncErrorCode: true, syncGapDetected: true, syncCriticalBacklog: true, syncTelemetryPaused: true, syncDroppedTelemetryCount: true, capabilitySummary: true, cleanupState: true, manufacturingIdentity: { select: { identityGeneration: true } }, cloudConfigurationRevision: true, acknowledgedCloudRevision: true, updaterTrustState: true, updatePhase: true, updateAttemptId: true, updateReleaseId: true, activeReleaseVersion: true, updateResultCode: true, updateStatusAt: true, updateBusy: true } }),
       prisma.home.findUnique({ where: { id: homeId }, select: { lifecycle: true, installationStatus: true, activeHubInstallationId: true } }),
       prisma.nativeDevice.count({ where: { homeId, hubInstallationId: work.hubInstallationId, lifecycle: { notIn: ['RETIRED', 'REMOVED'] } } }),
       prisma.nativeDeviceOutageIncident.count({ where: { homeId, state: 'OPEN' } }),
@@ -63,6 +64,7 @@ export async function GET(request: Request, context: { params: Promise<{ homeId:
       },
       heartbeat: { lastSeenAt, state: lastSeenAt && now - lastSeenAt.getTime() <= 420_000 ? 'ONLINE' : 'OFFLINE', onlineThroughSeconds: 420 },
       sync: { lastSuccessfulSyncAt: hub?.lastSuccessfulSyncAt ?? null, acceptedSequence: Number(hub?.syncAcceptedSequence ?? 0), statusState: syncStatusState, statusReportedAt: hasSyncReport ? lastSeenAt?.toISOString() ?? null : null, queueDepth: hasSyncReport ? hub?.lastQueueDepth ?? null : null, errorCode: hasSyncReport ? hub?.lastSyncErrorCode ?? null : null, gapDetected: hasSyncReport ? hub?.syncGapDetected ?? null : null, criticalBacklog: hasSyncReport ? hub?.syncCriticalBacklog ?? null : null, telemetryPaused: hasSyncReport ? hub?.syncTelemetryPaused ?? null : null, droppedTelemetryCount: hasSyncReport ? hub?.syncDroppedTelemetryCount ?? null : null, cloudConfigurationRevision: hub?.cloudConfigurationRevision ?? 0, acknowledgedCloudRevision: hub?.acknowledgedCloudRevision ?? 0 },
+      homePanels: hub ? viewHomePanels({ ...hub, identityGeneration: hub.manufacturingIdentity.identityGeneration }, now, true) : null,
       incidents: { openCount: openIncidentCount },
       replacement: {
         workflowHubIsCurrent: home?.activeHubInstallationId === work.hubInstallationId,

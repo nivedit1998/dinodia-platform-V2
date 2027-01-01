@@ -8,6 +8,7 @@ import { Badge, Button, Card, EmptyState, KeyValues, LinkButton, Notice, PageHea
 import { formatDateTime, formatRelative } from "../../../_staff/portalCore";
 import { canViewHubInventory } from "../../../../lib/companyHubInventoryCore";
 import { lifecycleTone, listQueryFrom, onlineLabel, onlineTone, updateStatusLabel, updateStatusTone } from "../../../_staff/hubInventoryView";
+import { HomePanels } from "../../../_staff/HomePanels";
 import type { HubListItem } from "../HubsClient";
 
 type Detail = HubListItem & {
@@ -108,6 +109,11 @@ export default function HubDetailClient({ hubId }: { hubId: string }) {
           { label: "Attempt result", value: hub.update.resultCode ?? "None reported" },
           { label: "Attempt reference", value: hub.update.attemptId ?? "None reported" },
         ]} />
+      </Card>
+      <Card label="Home Panels">
+        <h2 className="dn-hub-h2">Home Panels</h2>
+        <p className="dn-sub">Wall panels paired with this Hub, as it last reported them. They take new software from the Hub by themselves.</p>
+        <div style={{ marginTop: 12 }}><HomePanels view={hub.homePanels} now={now} /></div>
       </Card>
       <Card label="Inventory">
         <h2 className="dn-hub-h2">Inventory</h2>

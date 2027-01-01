@@ -6,6 +6,7 @@ import { authenticateHub } from '@/lib/stage1HubAuth';
 import { validateLanEndpointObservation, validateLanTlsIdentity } from '@/lib/lanEndpoint';
 import { enforcePersistentRateLimit } from '@/lib/rateLimit';
 import { sha256 } from '@/lib/stage1Crypto';
+import { acceptHomePanels } from '@/lib/homePanelReport';
 import { currentCloudflareTunnelStatus, parseHubSyncOutboxReport } from '@/lib/hubSyncTelemetry';
 
 export const dynamic = 'force-dynamic';
@@ -31,6 +32,7 @@ export async function POST(request: Request) {
     }
     const syncReport = nativeSyncOutboxReport(runtime);
     const now = new Date();
+    if (safeCapabilities) acceptHomePanels(safeCapabilities, hub.identity.identityGeneration, now);
 
     // Liveness is a separate signal: a malformed or stale endpoint report can
     // never become a browser route, but it does not erase a valid signed pulse.
