@@ -24,7 +24,7 @@ const HUB_LIST_SELECT = {
   updaterTrustState: true, updatePhase: true, updateAttemptId: true, updateReleaseId: true, activeReleaseVersion: true,
   updateResultCode: true, updateStatusAt: true, updateBusy: true,
   home: { select: { city: true } },
-  manufacturingIdentity: { select: { identityGeneration: true } },
+  manufacturingIdentity: { select: { identityGeneration: true, status: true } },
   activeForHomes: { select: { id: true }, take: 1 },
 } satisfies Prisma.HubInstallationSelect;
 type HubRow = Prisma.HubInstallationGetPayload<{ select: typeof HUB_LIST_SELECT }>;
@@ -68,7 +68,7 @@ function shapeHub(row: HubRow, counts: { propertyDevices: number; activeAreas: n
     },
     installedOs: { display: version.display, internal: version.internal, mapped: version.mapped, reported: version.reported },
     // Names are chosen by an installer, so only the detail page carries them.
-    homePanels: viewHomePanels({ ...row, identityGeneration: row.manufacturingIdentity.identityGeneration }, now, panelNames),
+    homePanels: viewHomePanels({ ...row, isHomesActiveHub: row.activeForHomes.some((home) => home.id === row.homeId) }, now, panelNames),
     update: {
       status: updateStatus,
       phase: row.updatePhase, trustState: row.updaterTrustState, busy: row.updateBusy,

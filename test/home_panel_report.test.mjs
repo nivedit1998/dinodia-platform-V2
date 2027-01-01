@@ -12,7 +12,7 @@ const id = (n) => `panel:00000000-0000-4000-8000-00000000000${n}`;
 const panel = (change = {}) => ({ panelId: id(1), name: 'Hallway', reportedVersion: '1.0.1', state: 'connected', lastSeenAt: '2027-01-01T11:59:50.000Z', carriedVersion: '1.0.1', ...change });
 const report = (...panels) => ({ schemaVersion: 1, panels });
 const accepted = (value, generation = 1) => { const c = { syncV2: true, ...(value === undefined ? {} : { homePanels: value }) }; lib.acceptHomePanels(c, generation, now); return c; };
-const hub = (value, change = {}) => ({ capabilitySummary: accepted(value), identityGeneration: 1, lastSeenAt: now, lifecycleStatus: 'ACTIVE', cleanupState: null, ...change });
+const hub = (value, change = {}) => ({ capabilitySummary: accepted(value), manufacturingIdentity: { identityGeneration: 1, status: 'ACTIVE' }, isHomesActiveHub: true, lastSeenAt: now, lifecycleStatus: 'ACTIVE', cleanupState: null, ...change });
 const view = (value, change, time = at, names = true) => lib.viewHomePanels(hub(value, change), time, names);
 
 test('only the agreed shape is accepted', () => {
@@ -22,7 +22,9 @@ test('only the agreed shape is accepted', () => {
   for (const bad of [null, [], {}, { schemaVersion: 2, panels: [] }, { ...report(), extra: 1 }, { schemaVersion: 1, panels: {} },
     report(...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => panel({ panelId: id(n) }))), report(panel(), panel()),
     ...[{ areaIds: [] }, { panelId: 'x' }, { name: '' }, { name: 'a\u202eb' }, { name: 'a\nb' }, { name: 'x'.repeat(161) }, { name: 1 }, { reportedVersion: '1.0' }, { reportedVersion: '01.0.0' },
-      { carriedVersion: '<b>' }, { state: 'broken' }, { lastSeenAt: 'yesterday' }, { lastSeenAt: '2027-01-01T13:00:00.000Z' }].map((change) => report(panel(change)))]) {
+      { carriedVersion: '<b>' }, { state: 'broken' }, { lastSeenAt: 'yesterday' }, { lastSeenAt: '2027-01-01T13:00:00.000Z' },
+      { lastSeenAt: '2026-02-30T10:00:00.000Z' }, { lastSeenAt: '2026-12-31T24:00:00.000Z' }, { lastSeenAt: '2027-01-01T11:59:50Z' }, { state: ['connected'] }, { state: { toString: 'connected' } },
+      { panelId: 'panel:------------------------------------' }, { panelId: 'panel:00000000-0000-0000-0000-000000000001' }, { panelId: id(1).toUpperCase() }].map((change) => report(panel(change)))]) {
     assert.equal(lib.parseHomePanels(bad, at), null, JSON.stringify(bad));
   }
 });
@@ -36,8 +38,8 @@ test('missing, unreadable, empty and old reports are four different answers', ()
 });
 test('a raw value is never trusted on read, and other installations are not mixed', () => {
   assert.equal(lib.viewHomePanels({ ...hub(report(panel())), capabilitySummary: { homePanels: report(panel()) } }, at, true).report, 'NOT_REPORTED');
-  assert.equal(view(report(panel()), { identityGeneration: 2 }).report, 'NOT_REPORTED');
-  for (const change of [{ lifecycleStatus: 'REPLACED' }, { lifecycleStatus: 'REVOKED' }, { cleanupState: 'WAITING_FOR_FULL_HOME_DEREGISTRATION' }]) assert.deepEqual(view(report(panel()), change), { report: 'NOT_APPLICABLE', lastKnown: false, panels: [] });
+  assert.equal(view(report(panel()), { manufacturingIdentity: { identityGeneration: 2, status: 'ACTIVE' } }).report, 'NOT_REPORTED');
+  for (const change of [{ lifecycleStatus: 'REPLACED' }, { lifecycleStatus: 'REVOKED' }, { lifecycleStatus: 'PENDING' }, { isHomesActiveHub: false }, { manufacturingIdentity: { identityGeneration: 1, status: 'REVOKED' } }, { cleanupState: 'WAITING_FOR_FULL_HOME_DEREGISTRATION' }]) assert.deepEqual(view(report(panel()), change), { report: 'NOT_APPLICABLE', lastKnown: false, panels: [] });
 });
 test('a sync body can neither add, change nor remove the list', () => {
   const stored = accepted(report(panel())).homePanels;
@@ -49,6 +51,7 @@ test('software words compare numbers, and names stay out of the list view', () =
   assert.equal(say('1.0.1', '1.0.1'), 'Up to date');
   assert.equal(say('1.0.9', '1.0.10'), 'Update waiting: 1.0.10');
   assert.equal(say('1.0.2', '1.0.1'), 'Newer than the Hub carries (1.0.1)');
+  assert.equal(words.panelSoftwareLabel(view(report(panel({ carriedVersion: '1.0.2' }))).panels[0], true), 'Update was waiting: 1.0.2');
   assert.equal(say(null, '1.0.1'), 'Version not reported');
   assert.equal(say('1.0.1', null), 'The Hub carries no panel software');
   assert.equal(view(report(panel())).panels[0].name, 'Hallway');

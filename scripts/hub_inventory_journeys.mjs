@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -295,25 +296,26 @@ await journey('H18 Home Panels: version and status in the list, names only in de
   assert.equal((await status('installer1')).json.homePanels.panels[0].software, 'UPDATE_WAITING');
   assert.equal((await status('installer2')).status, 403); assert.ok(!(await status('installer2')).text.includes('Hallway'));
 });
+// What a real Hub sends: signed with its own machine key.
+const sha = (value) => crypto.createHash('sha256').update(value).digest('hex');
+const key = sha('fixture-machine');
+await prisma.hubCredentialVersion.create({ data: { hubInstallationId: ids.online, version: 1, purpose: 'machine-credential', state: 'ACTIVE', tokenHash: key } });
+const signed = async (route, body, serial = 'INV-CURRENT-ONLINE') => {
+  const raw = JSON.stringify({ serial, identityGeneration: 1, ...body }); const timestamp = String(Date.now()); const nonce = crypto.randomUUID();
+  const signature = crypto.createHmac('sha256', key).update(['POST', route, timestamp, nonce, sha(raw)].join('\n')).digest('base64url');
+  const response = await fetch(`${base}${route}`, { method: 'POST', body: raw, headers: { 'content-type': 'application/json', 'x-dinodia-machine-version': '1', 'x-dinodia-machine-signature': signature, 'x-dinodia-hub-timestamp': timestamp, 'x-dinodia-hub-nonce': nonce, 'x-dinodia-body-sha256': sha(raw) } });
+  return { status: response.status, text: await response.text() };
+};
+const report = (...names) => ({ schemaVersion: 1, panels: names.map((name, i) => ({ panelId: `panel:00000000-0000-4000-8000-00000000000${i}`, name, reportedVersion: '1.0.1', state: 'connected', lastSeenAt: new Date().toISOString(), carriedVersion: '1.0.1' })) });
+const runtime = (homePanels) => ({ kind: 'dinodia_os', version: 'test', capabilities: { syncV2: true, ...(homePanels === undefined ? {} : { homePanels }) } });
+const heartbeat = (homePanels) => signed('/api/hub-agent/v2/heartbeat', { hubRuntime: runtime(homePanels) });
+const shown = async () => (await detail(ids.online, sessions.cxo)).json.hub.homePanels;
+const ok = (result) => assert.equal(result.status, 200, result.text);
 await journey('H19 Home Panels: only signed heartbeats write the list; sync, old batches and bad reports cannot', async () => {
-  const sha = (value) => crypto.createHash('sha256').update(value).digest('hex');
-  const serial = 'INV-CURRENT-ONLINE'; const key = sha('fixture-machine');
-  await prisma.hubCredentialVersion.create({ data: { hubInstallationId: ids.online, version: 1, purpose: 'machine-credential', state: 'ACTIVE', tokenHash: key } });
-  const signed = async (route, body) => {
-    const raw = JSON.stringify({ serial, identityGeneration: 1, ...body }); const timestamp = String(Date.now()); const nonce = crypto.randomUUID();
-    const signature = crypto.createHmac('sha256', key).update(['POST', route, timestamp, nonce, sha(raw)].join('\n')).digest('base64url');
-    const response = await fetch(`${base}${route}`, { method: 'POST', body: raw, headers: { 'content-type': 'application/json', 'x-dinodia-machine-version': '1', 'x-dinodia-machine-signature': signature, 'x-dinodia-hub-timestamp': timestamp, 'x-dinodia-hub-nonce': nonce, 'x-dinodia-body-sha256': sha(raw) } });
-    return { status: response.status, text: await response.text() };
-  };
-  const report = (...names) => ({ schemaVersion: 1, panels: names.map((name, i) => ({ panelId: `panel:00000000-0000-4000-8000-00000000000${i}`, name, reportedVersion: '1.0.1', state: 'connected', lastSeenAt: new Date().toISOString(), carriedVersion: '1.0.1' })) });
-  const runtime = (homePanels) => ({ kind: 'dinodia_os', version: 'test', capabilities: { syncV2: true, ...(homePanels === undefined ? {} : { homePanels }) } });
-  const heartbeat = (homePanels) => signed('/api/hub-agent/v2/heartbeat', { hubRuntime: runtime(homePanels) });
   const current = await prisma.hubInstallation.findUniqueOrThrow({ where: { id: ids.online } });
   const streamId = crypto.randomUUID(); await prisma.hubInstallation.update({ where: { id: ids.online }, data: { syncStreamId: streamId } }); const cursor = Number(current.syncAcceptedSequence);
   const sync = (homePanels) => signed('/api/hub-agent/v2/sync', { schemaVersion: 1, hubInstallationId: ids.online, streamId, fromSequence: cursor + 1, toSequence: cursor, events: [], queueDepth: 0, acknowledgedCloudRevision: 0, runtime: runtime(homePanels), sentAt: new Date().toISOString() });
-  const shown = async () => (await detail(ids.online, sessions.cxo)).json.hub.homePanels;
   const names = async () => (await shown()).panels.map((panel) => panel.name);
-  const ok = (result) => assert.equal(result.status, 200, result.text);
   ok(await heartbeat(report('Hall A'))); assert.deepEqual(await names(), ['Hall A']);
   ok(await sync(undefined)); assert.deepEqual(await names(), ['Hall A'], 'an ordinary sync keeps it');
   ok(await sync(report('Old batch'))); assert.deepEqual(await names(), ['Hall A'], 'a sync cannot bring an old list back');
@@ -324,6 +326,118 @@ await journey('H19 Home Panels: only signed heartbeats write the list; sync, old
   ok(await heartbeat({ schemaVersion: 1, panels: [{ name: 'broken' }] })); assert.equal((await shown()).report, 'UNREADABLE', 'the heartbeat still counts');
   ok(await heartbeat(report())); assert.deepEqual(await shown(), { report: 'REPORTED', lastKnown: false, panels: [] });
   ok(await heartbeat(report('Hall A'))); ok(await heartbeat(undefined)); assert.equal((await shown()).report, 'NOT_REPORTED', 'an older Hub version clears it');
+});
+await journey('H20 Home Panels: only the Home\'s current Hub, under its active identity, may write the list or have it shown', async () => {
+  const online = { where: { id: ids.online } }; const home = { where: { id: ids.homeAlder } };
+  const before = await prisma.hubInstallation.findUniqueOrThrow(online);
+  const stored = async () => JSON.stringify((await prisma.hubInstallation.findUniqueOrThrow(online)).capabilitySummary.homePanels);
+  const hidden = async (label) => { const view = await shown(); assert.equal(view.report, 'NOT_APPLICABLE', label); assert.deepEqual(view.panels, [], label); };
+  ok(await heartbeat(report('Kept'))); const kept = await stored();
+
+  // Says nothing about panels at all: the list stays, and ages.
+  ok(await signed('/api/hub-agent/v2/heartbeat', {})); assert.equal(await stored(), kept, 'a heartbeat without capabilities changes nothing');
+
+  await prisma.home.update({ ...home, data: { activeHubInstallationId: null } });
+  await prisma.hubInstallation.update({ ...online, data: { lastSeenAt: new Date(Date.now() - 3_600_000) } });
+  ok(await heartbeat(report('Unlinked')));
+  const unlinked = await prisma.hubInstallation.findUniqueOrThrow(online);
+  assert.ok(Date.now() - unlinked.lastSeenAt.getTime() < 60_000, 'it still counts as alive'); assert.ok(!JSON.stringify(unlinked.capabilitySummary).includes('Unlinked'));
+  await hidden('not the Hub this Home uses');
+  await prisma.home.update({ ...home, data: { activeHubInstallationId: ids.online } });
+
+  ok(await heartbeat(report('Kept')));
+  for (const change of [{ lifecycleStatus: 'REPLACED' }, { cleanupState: 'WAITING_FOR_FULL_HOME_DEREGISTRATION' }]) {
+    await prisma.hubInstallation.update({ ...online, data: change }); await hidden(JSON.stringify(change));
+    const denied = await heartbeat(report('Too late')); assert.ok(!(await stored())?.includes('Too late'), `${JSON.stringify(change)} ${denied.status}`);
+    await prisma.hubInstallation.update({ ...online, data: { lifecycleStatus: before.lifecycleStatus, cleanupState: before.cleanupState } });
+  }
+  const identity = { where: { id: before.manufacturingIdentityId } };
+  ok(await heartbeat(report('Kept'))); await prisma.hubManufacturingIdentity.update({ ...identity, data: { status: 'REVOKED' } });
+  await hidden('a revoked identity'); assert.notEqual((await heartbeat(report('Revoked'))).status, 200);
+  await prisma.hubManufacturingIdentity.update({ ...identity, data: { status: 'ACTIVE', identityGeneration: 2 } });
+  assert.deepEqual((await shown()).panels, [], 'nothing from the earlier identity'); await prisma.hubManufacturingIdentity.update({ ...identity, data: { identityGeneration: 1 } });
+  ok(await heartbeat(report('Hall A'))); assert.deepEqual((await shown()).panels.map((panel) => panel.name), ['Hall A']);
+});
+await journey('H21 Home Panels: homeowners, tenants, the Hub relay, the phone sign-in and Alexa are never told', async () => {
+  const secret = { panelId: `panel:${crypto.randomUUID()}`, name: 'ZZ-PANEL-CANARY', reportedVersion: '9876.5.4', carriedVersion: '9876.5.5' };
+  const clean = (label, text) => { for (const word of ['homePanel', 'carriedVersion', 'reportedVersion', ...Object.values(secret)]) assert.ok(!text.toLowerCase().includes(word.toLowerCase()), `${label} gives away ${word}`); };
+  ok(await heartbeat({ schemaVersion: 1, panels: [{ ...secret, state: 'connected', lastSeenAt: new Date().toISOString() }] }));
+  assert.ok((await detail(ids.online, sessions.cxo)).text.includes(secret.name), 'staff do see it, so the search below can fail');
+
+  const hour = (n) => new Date(Date.now() + n * 3_600_000); const secretToken = (prefix) => `${prefix}${crypto.randomBytes(32).toString('base64url')}`;
+  const person = async (username) => {
+    const account = await prisma.customerAccount.update({ where: { usernameNormalized: username }, data: { emailVerifiedAt: new Date(), status: 'ACTIVE', mustChangePassword: false, usernameSelectionRequired: false } });
+    await prisma.policyAcceptance.create({ data: { customerAccountId: account.id, policyKind: 'DINODIA_NATIVE', policyVersion: 'fixture-policy' } });
+    const pem = crypto.generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    const phone = await prisma.trustedDevice.create({ data: { customerAccountId: account.id, deviceInstallationId: crypto.randomUUID(), publicKey: pem, publicKeyThumbprint: sha(pem), deviceName: 'Fixture phone' } });
+    const refreshToken = secretToken('dno-customer-session-');
+    await prisma.customerSession.create({ data: { customerAccountId: account.id, trustedDeviceId: phone.id, refreshTokenHash: sha(refreshToken), securityVersion: account.securityVersion, trustedDeviceSessionVersion: phone.sessionVersion, expiresAt: hour(24) } });
+    const session = await fetch(`${base}/api/v2/mobile/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refreshToken }) });
+    const text = await session.text(); assert.equal(session.status, 200, text); clean(`${username} phone sign-in`, text);
+    const token = /dno-customer-access-[A-Za-z0-9_-]+/.exec(text)[0];
+    const call = async (route, { home = ids.homeAlder, body } = {}) => {
+      const response = await fetch(`${base}/api/v2/${route}`, { method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${token}`, 'x-dinodia-home-id': home, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      return { status: response.status, text: await response.text() };
+    };
+    return { account, token, call };
+  };
+  const allowed = (label, result) => { assert.equal(result.status, 200, `${label}: ${result.status} ${result.text.slice(0, 300)}`); clean(label, result.text); return JSON.parse(result.text); };
+  const refused = (label, result) => { assert.ok(result.status >= 400 && result.status < 500, `${label}: ${result.status}`); clean(label, result.text); };
+  const H = `homes/${ids.homeAlder}`; const other = (await prisma.home.findFirstOrThrow({ where: { city: 'City-BIRCH' } })).id;
+  const lounge = await prisma.area.findFirstOrThrow({ where: { homeId: ids.homeAlder, originalName: 'Lounge' } });
+  const light = await prisma.nativeDevice.findFirstOrThrow({ where: { hubInstallationId: ids.online, osDeviceId: 'inv-light-1' } });
+  const descriptorDigest = sha('fixture-light');
+  const control = { schemaVersion: 1, deviceId: light.id, surfaceId: 'lighting', controlId: 'power', label: 'Power', group: 'Power', sortOrder: 0, valueType: 'boolean', interactionKind: 'toggle', semanticRole: 'power', readable: true, writable: true,
+    automatable: true, observable: true, idempotency: 'set_value', confirmationPolicy: 'none', riskLevel: 'normal', stepUpPolicy: 'none', catalogRevision: 1, expectedReportingIntervalSeconds: 60, maxStateValiditySeconds: 420, constraints: null, unsupportedReason: null };
+  await prisma.nativeDevice.update({ where: { id: light.id }, data: { descriptorRevision: 1, descriptorDigest, capabilitySummary: { controlCatalog: { revision: 1, descriptorDigest, controls: [control] } }, assignments: { create: { areaId: lounge.id, homeId: ids.homeAlder, source: 'fixture' } } } });
+  await prisma.hubInstallation.update({ where: { id: ids.online }, data: { reservedHostname: 'inv-current-online.secret-host.invalid' } });
+
+  const owner = await person('inv-owner');
+  for (const route of ['homeowner-context', 'hub-status', 'tenants', `devices/${light.id}/information`]) {
+    allowed(`owner ${route}`, await owner.call(`${H}/${route}`));
+    refused(`owner ${route}, another Home`, await owner.call(`homes/${other}/${route}`, { home: other }));
+  }
+  const tenant = await person('inv-tenant');
+  const membership = await prisma.homeMembership.findFirstOrThrow({ where: { customerAccountId: tenant.account.id, homeId: ids.homeAlder } });
+  await prisma.tenantAreaGrant.create({ data: { membershipId: membership.id, areaId: lounge.id, homeId: ids.homeAlder } });
+  refused('tenant hub-status', await tenant.call(`${H}/hub-status`));
+  allowed('tenant device context', await tenant.call(`${H}/tenant-device-context`));
+  refused('tenant device context, another Home', await tenant.call(`homes/${other}/tenant-device-context`, { home: other }));
+  const relay = (homeId) => signed('/api/hub-agent/v2/tenant-device-context', { schemaVersion: 'dinodia.v1', homeId, membershipId: membership.id, accountAccessToken: tenant.token });
+  allowed('the Hub relay', await relay(ids.homeAlder)); refused('the Hub relay, another Home', await relay(other));
+
+  const link = await prisma.alexaNativeLink.create({ data: { customerAccountId: tenant.account.id, providerSubjectHash: sha('fixture-alexa'), encryptionKeyVersion: 1 } });
+  const family = await prisma.alexaOAuthTokenFamily.create({ data: { linkId: link.id, absoluteExpiresAt: hour(48), inactivityExpiresAt: hour(24) } });
+  const alexaToken = secretToken('dno-alexa-access-');
+  await prisma.alexaOAuthAccessToken.create({ data: { familyId: family.id, tokenHash: sha(alexaToken), expiresAt: hour(1) } });
+  await prisma.alexaNativeHomeScope.create({ data: { linkId: link.id, homeId: ids.homeAlder, membershipId: membership.id, areaIds: [lounge.id], areaSelections: { create: { areaId: lounge.id } } } });
+  const alexa = async (route, body, token = alexaToken) => { const response = await fetch(`${base}/api/v2/alexa/${route}`, { method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) }); return { status: response.status, text: await response.text() }; };
+  const found = allowed('Alexa discovery', await alexa('discovery')); assert.equal(found.endpoints.length, 1, 'one light to ask about');
+  refused('Alexa discovery, wrong token', await alexa('discovery', undefined, secretToken('dno-alexa-access-')));
+  const endpointId = found.endpoints[0].endpointId;
+  // A stand-in Hub for the two Alexa calls that ask one.
+  const asked = [];
+  const standIn = createServer(async (request, response) => {
+    let raw = ''; for await (const chunk of request) raw += chunk; asked.push(request.url);
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify(request.url.endsWith('/state') ? { schemaVersion: 'dinodia.v1', endpointId, homeId: ids.homeAlder, membershipId: membership.id, deviceId: light.osDeviceId, descriptorRevision: 1,
+      states: [{ controlId: 'power', value: true, quality: 'fresh', revision: 1, observedAt: new Date().toISOString(), validUntil: hour(1).toISOString() }] } : { status: 'succeeded' }));
+  });
+  await new Promise((resolve, reject) => standIn.once('error', reject).listen(3613, '127.0.0.1', resolve));
+  try {
+    const directive = (namespace, name, token = alexaToken) => ({ directive: { header: { namespace, name, messageId: crypto.randomUUID(), correlationToken: 'fixture', payloadVersion: '3' }, endpoint: { scope: { type: 'BearerToken', token }, endpointId, cookie: {} }, payload: {} } });
+    const reply = (label, result, name) => assert.equal(allowed(label, result).event.header.name, name, `${label}: ${result.text.slice(0, 300)}`);
+    reply('Alexa state', await alexa('report-state', directive('Alexa', 'ReportState')), 'StateReport');
+    reply('Alexa command', await alexa('directives', directive('Alexa.PowerController', 'TurnOn')), 'Response');
+    const stranger = secretToken('dno-alexa-access-');
+    reply('Alexa state, wrong token', await alexa('report-state', directive('Alexa', 'ReportState', stranger)), 'ErrorResponse');
+    reply('Alexa command, wrong token', await alexa('directives', directive('Alexa.PowerController', 'TurnOn', stranger)), 'ErrorResponse');
+  } finally { standIn.close(); }
+  assert.deepEqual(asked, ['/api/dinodia/v1/alexa/state', '/api/dinodia/v1/alexa/commands']);
+  const scope = { homeMembershipId: membership.id, areaIds: [lounge.id], expectedLinkRevision: 1, expectedScopeRevision: 1 };
+  allowed('Alexa rooms', await tenant.call('alexa/home-scope', { body: scope })); refused('Alexa rooms, another Home', await tenant.call('alexa/home-scope', { home: other, body: scope }));
+  assert.equal(allowed('Alexa link', await tenant.call('alexa/link-status')).homes.length, 1);
+  assert.equal(allowed('Alexa link, the owner', await owner.call('alexa/link-status')).homes.length, 0);
 });
 
 await prisma.$disconnect();

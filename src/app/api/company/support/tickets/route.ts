@@ -19,10 +19,10 @@ export async function GET(request: Request) {
     for (const requestRow of accessRequests) requestsByTicket.set(requestRow.ticketId, [...(requestsByTicket.get(requestRow.ticketId) || []), requestRow]);
     // Only the Homes of this employee's own open tickets, and only the Hub each Home uses now.
     const homes = await prisma.home.findMany({ where: { id: { in: [...new Set(tickets.flatMap((ticket) => ticket.homeId ?? []))] } }, select: { id: true,
-      activeHubInstallation: { select: { homeId: true, capabilitySummary: true, lastSeenAt: true, lifecycleStatus: true, cleanupState: true, manufacturingIdentity: { select: { identityGeneration: true } } } } } });
+      activeHubInstallation: { select: { homeId: true, capabilitySummary: true, lastSeenAt: true, lifecycleStatus: true, cleanupState: true, manufacturingIdentity: { select: { identityGeneration: true, status: true } } } } } });
     const now = Date.now();
     const panelsByHome = new Map(homes.map(({ id, activeHubInstallation: hub }) => [id, hub && hub.homeId === id
-      ? viewHomePanels({ ...hub, identityGeneration: hub.manufacturingIdentity.identityGeneration }, now, true) : null]));
+      ? viewHomePanels({ ...hub, isHomesActiveHub: true }, now, true) : null]));
     return NextResponse.json({ ok: true, employeeRole: employee.role,
       tickets: tickets.map((ticket) => ({ ...ticket, accessRequests: requestsByTicket.get(ticket.id) || [], homePanels: (ticket.homeId && panelsByHome.get(ticket.homeId)) || null })) },
     { headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' } });

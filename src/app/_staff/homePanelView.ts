@@ -10,10 +10,10 @@ export function panelLinkLabel(panel: Pick<Panel, 'link'>): string {
 export function panelLinkTone(panel: Pick<Panel, 'link'>, lastKnown: boolean): Tone {
   return lastKnown ? 'neutral' : panel.link === 'connected' ? 'success' : panel.link === 'reconnecting' ? 'info' : 'warning';
 }
-export function panelSoftwareLabel(panel: Pick<Panel, 'software' | 'carriedVersion'>): string {
+export function panelSoftwareLabel(panel: Pick<Panel, 'software' | 'carriedVersion'>, lastKnown = false): string {
   switch (panel.software) {
     case 'UP_TO_DATE': return 'Up to date';
-    case 'UPDATE_WAITING': return `Update waiting: ${panel.carriedVersion}`;
+    case 'UPDATE_WAITING': return `Update ${lastKnown ? 'was ' : ''}waiting: ${panel.carriedVersion}`;
     case 'NEWER': return `Newer than the Hub carries (${panel.carriedVersion})`;
     case 'NOT_COMPARED': return 'The Hub carries no panel software';
     default: return 'Version not reported';

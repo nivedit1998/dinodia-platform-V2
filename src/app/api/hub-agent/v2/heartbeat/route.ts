@@ -6,7 +6,7 @@ import { authenticateHub } from '@/lib/stage1HubAuth';
 import { validateLanEndpointObservation, validateLanTlsIdentity } from '@/lib/lanEndpoint';
 import { enforcePersistentRateLimit } from '@/lib/rateLimit';
 import { sha256 } from '@/lib/stage1Crypto';
-import { acceptHomePanels } from '@/lib/homePanelReport';
+import { acceptHomePanels, FULL_HOME_CLEANUP } from '@/lib/homePanelReport';
 import { currentCloudflareTunnelStatus, parseHubSyncOutboxReport } from '@/lib/hubSyncTelemetry';
 
 export const dynamic = 'force-dynamic';
@@ -36,7 +36,7 @@ export async function POST(request: Request) {
 
     // Liveness is a separate signal: a malformed or stale endpoint report can
     // never become a browser route, but it does not erase a valid signed pulse.
-    await prisma.hubInstallation.update({ where: { id: hub.installation.id }, data: {
+    const pulse = {
       lastSeenAt: now,
       onlineStateEvaluatedAt: now,
       runtimeVersion: String(runtime.version ?? '').slice(0, 120) || undefined,
@@ -49,7 +49,16 @@ export async function POST(request: Request) {
         syncTelemetryPaused: syncReport.telemetryPaused,
         syncDroppedTelemetryCount: syncReport.droppedTelemetryCount,
       } : {}),
-    } });
+    };
+    // Only the Hub its Home uses now, under its current identity, may say which Home Panels there are. Any other Hub still counts as alive.
+    const panelsStored = safeCapabilities?.homePanels !== undefined && (await prisma.hubInstallation.updateMany({ where: {
+      id: hub.installation.id, lifecycleStatus: 'ACTIVE', manufacturingIdentityId: hub.identity.id, manufacturingIdentity: { status: 'ACTIVE' },
+      activeForHomes: { some: { id: hub.installation.homeId } }, OR: [{ cleanupState: null }, { cleanupState: { not: FULL_HOME_CLEANUP } }],
+    }, data: pulse })).count > 0;
+    if (!panelsStored) {
+      if (safeCapabilities) delete safeCapabilities.homePanels;
+      await prisma.hubInstallation.update({ where: { id: hub.installation.id }, data: pulse });
+    }
 
     if (hub.body.lanEndpoint === undefined && hub.body.lanTlsIdentity === undefined) {
       return NextResponse.json({ ok: true, online: true, lastSeenAt: now.toISOString() }, { headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' } });

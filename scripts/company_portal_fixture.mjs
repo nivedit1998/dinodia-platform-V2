@@ -62,6 +62,8 @@ function serverEnv(s) {
     FOUNDATION_MIGRATION_CHECKSUM: 'fixture', FOUNDATION_SOURCE_FINGERPRINT: 'company-portal-fixture',
     JWT_SECRET: s.secrets.jwt, PLATFORM_DATA_ENCRYPTION_KEY: s.secrets.platformKey, CLAIM_REFERENCE_PEPPER: s.secrets.pepper, AUDIT_LOG_HASH_SALT: s.secrets.salt,
     DINODIA_NATIVE_POLICY_VERSION: 'fixture-policy', DINODIA_NATIVE_POLICY_TITLE: 'Fixture policy', DINODIA_NATIVE_POLICY_TEXT: policy, DINODIA_NATIVE_POLICY_CONTENT_SHA256: sha256(policy),
+    // Alexa is answered by a stand-in Hub that the journeys start on this port.
+    DINODIA_NATIVE_ALEXA_ENABLED: 'true', DINODIA_ALEXA_LOOPBACK_TEST_ORIGIN: 'http://127.0.0.1:3613',
     CRON_SECRET: s.secrets.cron, STAGE1_CONTRACT_SECRET: s.secrets.contract,
     COMPANY_PORTAL_SESSION_PRIVATE_KEY: s.keys.company.privateKey, COMPANY_PORTAL_SESSION_PUBLIC_KEYS: s.keys.company.publicKey,
     DINODIA_APP_SESSION_PRIVATE_KEY: s.keys.app.privateKey, DINODIA_APP_PUBLIC_KEYS: s.keys.app.publicKey,

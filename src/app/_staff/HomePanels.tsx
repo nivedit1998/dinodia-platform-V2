@@ -14,7 +14,7 @@ export function HomePanels({ view, now, compact = false }: { view: HomePanelView
         {panel.version && (compact ? <strong>{panel.version}</strong> : <span>Version {panel.version}</span>)}
         <Badge tone={panelLinkTone(panel, view.lastKnown)}>{panelLinkLabel(panel)}</Badge>
       </div>
-      <div className="dn-sub">{panelSoftwareLabel(panel)}</div>
+      <div className="dn-sub">{panelSoftwareLabel(panel, view.lastKnown)}</div>
       {(!compact || panel.link === "offline") && <div className="dn-sub">Last seen: {panel.lastSeenAt
         ? <><time dateTime={panel.lastSeenAt}>{formatDateTime(panel.lastSeenAt)}</time> ({formatRelative(panel.lastSeenAt, now)})</> : "not recorded"}</div>}
     </div>)}
