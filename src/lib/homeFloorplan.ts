@@ -244,3 +244,11 @@ export function submittedFloorplan(areaIds: string[], body: unknown, stored: unk
   if (placed.length !== wanted.length || placed.some((id, index) => id !== wanted[index])) return { ok: false, reason: 'INVALID' };
   return { ok: true, stored: { version: 2, floors: floors.sort((a, b) => a.level - b.level) } };
 }
+
+/** The plan as the Home's Hub knows its rooms: by the Hub's own Area ID, and only floors that hold a room. */
+export function hubFloors(areas: { id: string; osAreaId: string }[], document: unknown): FloorplanFloor[] {
+  const local = new Map(areas.map((area) => [area.id, area.osAreaId]));
+  return completeFloors(areas.map((area) => area.id), document)
+    .map((floor) => ({ level: floor.level, areas: floor.areas.map((room) => ({ ...room, areaId: local.get(room.areaId)! })) }))
+    .filter((floor) => floor.areas.length);
+}

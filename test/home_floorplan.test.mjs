@@ -9,7 +9,7 @@ const compiled = ts.transpileModule(fs.readFileSync('src/lib/homeFloorplan.ts', 
 }).outputText;
 const isolated = { exports: {} };
 new Function('module', 'exports', 'require', compiled)(isolated, isolated.exports, require);
-const { starterFloorplan, completeFloorplan, completeFloors, legacyAreas, floorplanDocument, hasUpperFloors, submittedFloorplan, FLOOR_LEVELS, FLOORPLAN_COLUMNS, FLOORPLAN_ROWS } = isolated.exports;
+const { starterFloorplan, completeFloorplan, completeFloors, legacyAreas, floorplanDocument, hasUpperFloors, submittedFloorplan, hubFloors, FLOOR_LEVELS, FLOORPLAN_COLUMNS, FLOORPLAN_ROWS } = isolated.exports;
 
 const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 const valid = (rooms) => rooms.every((r, i) => Number.isInteger(r.x) && Number.isInteger(r.y) && r.x >= 0 && r.y >= 0 && r.width >= 1 && r.height >= 1
@@ -170,4 +170,15 @@ test('an older app may not overwrite a plan that has rooms on other floors', () 
   const emptyUpper = { version: 2, floors: [{ level: 0, areas: [room('a', 0, 0), room('b', 8, 0)] }, { level: 1, areas: [] }] };
   assert.equal(hasUpperFloors(emptyUpper), false);
   assert.equal(submittedFloorplan(['a', 'b'], { version: 1, areas: [room('a', 0, 0), room('b', 8, 0)] }, emptyUpper).ok, true);
+});
+
+test('a Hub gets the same places under its own Area IDs, without empty floors', () => {
+  const areas = [{ id: 'p1', osAreaId: 'area:hall' }, { id: 'p2', osAreaId: 'area:study' }, { id: 'p3', osAreaId: 'area:new' }];
+  const document = { version: 2, floors: [{ level: 0, areas: [{ areaId: 'p1', x: 0, y: 0, width: 20, height: 20 }] }, { level: 1, areas: [] }, { level: 2, areas: [{ areaId: 'p2', x: 4, y: 4, width: 9, height: 9 }] }] };
+  const floors = hubFloors(areas, document), app = floorplanDocument(areas.map((area) => area.id), document).floors;
+  assert.deepEqual(floors.map((floor) => floor.level), [0, 2]);
+  assert.deepEqual(floors[1].areas, [{ areaId: 'area:study', x: 4, y: 4, width: 9, height: 9 }]);
+  assert.deepEqual(floors.flatMap((floor) => floor.areas.map((room) => room.areaId)).sort(), ['area:hall', 'area:new', 'area:study']);
+  assert.deepEqual(floors[0].areas.map(({ x, y, width, height }) => [x, y, width, height]), app[0].areas.map(({ x, y, width, height }) => [x, y, width, height]));
+  assert.deepEqual(hubFloors([], null), []);
 });

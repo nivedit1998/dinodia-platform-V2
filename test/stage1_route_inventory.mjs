@@ -69,6 +69,7 @@ export const stage1RouteInventory = [
   ['POST', '/api/hub-agent/v2/area-deletion', 'machine'],
   ['POST', '/api/hub-agent/v2/logical-conversion', 'machine'],
   ['POST', '/api/hub-agent/v2/tenant-device-context', 'machine'],
+  ['POST', '/api/hub-agent/v2/floorplan', 'machine'],
   ['POST', '/api/hub-agent/v2/tenant-device-intents', 'machine'],
   ['POST', '/api/hub-agent/v2/tenant-automations', 'machine'],
   ['POST', '/api/hub-agent/v2/permanent-device-analytics-category', 'machine'],

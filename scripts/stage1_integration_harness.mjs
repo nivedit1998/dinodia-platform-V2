@@ -8123,6 +8123,19 @@ async function pendingInvitationRouteChecks(deliveryEnv) {
     await prisma.hubInstallation.update({ where: { id: telemetryHubId }, data: partialHubBefore });
   }
   console.log('[stage10:integration] PASS: usage before an Area assignment or crossing a move is accepted, set aside and never attributed');
+  const planHome = (await prisma.hubInstallation.findUniqueOrThrow({ where: { id: telemetryHubId }, select: { homeId: true } })).homeId;
+  const planHub = { serial: customerFixture.identityOneSerial, identityGeneration: customerFixture.identityOneGeneration };
+  const readPlan = (body, secret = customerFixture.machineSecret) => machineRequest({ base, path: '/api/hub-agent/v2/floorplan', machineSecret: secret, body: { ...planHub, ...body } });
+  const planAreas = (await prisma.area.findMany({ where: { homeId: planHome, status: 'ACTIVE' }, select: { osAreaId: true } })).map((area) => area.osAreaId).sort();
+  const [plan, otherHomePlan, extraPlan, unsignedPlan] = await Promise.all([readPlan({ schemaVersion: 'dinodia.v1', homeId: planHome }),
+    readPlan({ schemaVersion: 'dinodia.v1', homeId: crypto.randomUUID() }), readPlan({ schemaVersion: 'dinodia.v1', homeId: planHome, more: 1 }),
+    readPlan({ schemaVersion: 'dinodia.v1', homeId: planHome }, 'wrong-secret')]);
+  const planRooms = (plan.body?.floors ?? []).flatMap((floor) => floor.areas.map((room) => room.areaId)).sort();
+  if (plan.response.status !== 200 || plan.body?.homeId !== planHome || !planAreas.length || JSON.stringify(planRooms) !== JSON.stringify(planAreas)
+    || otherHomePlan.response.status !== 400 || extraPlan.response.status !== 400 || unsignedPlan.response.status !== 401) {
+    fail(`The Hub floor plan read was not limited to its own Home (${JSON.stringify({ statuses: [plan, otherHomePlan, extraPlan, unsignedPlan].map((r) => r.response.status), rooms: planRooms.length, areas: planAreas.length })})`);
+  }
+  console.log('[home-panel:integration] PASS: a Hub reads its own floor plan by its own Area IDs; another Home, extra fields and a wrong secret are refused');
   await prisma.deviceAreaAssignment.update({ where: { id: partialAssignment.id }, data: { validFrom: partialObservedAt, validUntil: null } });
   const partialAccepted = await machineRequest({ base, path: '/api/hub-agent/v2/sync', machineSecret: customerFixture.machineSecret,
     body: { serial: customerFixture.identityOneSerial, identityGeneration: customerFixture.identityOneGeneration, ...partialBatch } });
