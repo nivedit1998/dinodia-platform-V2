@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { authErrorResponse, Stage1AuthError } from '@/lib/stage1Auth';
 import { authenticateHub } from '@/lib/stage1HubAuth';
 import { buildHubCloudConfiguration, finalizeHubCloudConfiguration } from '@/lib/hubCloudConfiguration';
+import { asksForFloorplanDigest, floorplanHint } from '@/lib/hubFloorplan';
 import { applyHubSyncEvent, assertUsageClosureRecoveryCurrent } from '@/lib/hubSyncIngestion';
 import { suppressedSyncEvents } from '@/lib/deletionReferences';
 import { otaOffersEnabled } from '@/lib/hubUpdateOffers';
@@ -426,7 +427,9 @@ export async function POST(request: Request) {
           } });
           throw new Stage1AuthError(409, 'hub_sync_range_conflict', 'This sync range was already accepted with different contents');
         }
-        return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' } });
+        // Added after the commit and never stored: a Hub with a wall panel learns here that the plan changed. It cannot fail the sync.
+        const hint = asksForFloorplanDigest(envelope.runtime.capabilities) ? await floorplanHint(hub) : {};
+        return NextResponse.json({ ...result, ...hint }, { headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' } });
       } catch (error) {
         const code = typeof error === 'object' && error && 'code' in error ? String((error as { code?: unknown }).code) : '';
         const receiptConflict = code === 'P2002' && isSyncReceiptUniqueConflict(error);

@@ -245,10 +245,12 @@ export function submittedFloorplan(areaIds: string[], body: unknown, stored: unk
   return { ok: true, stored: { version: 2, floors: floors.sort((a, b) => a.level - b.level) } };
 }
 
-/** The plan as the Home's Hub knows its rooms: by the Hub's own Area ID, and only floors that hold a room. */
+/** The plan as the Home's Hub knows its rooms: by the Hub's own Area ID, and only floors that hold a room. Always in one order, so equal plans are equal text. */
 export function hubFloors(areas: { id: string; osAreaId: string }[], document: unknown): FloorplanFloor[] {
   const local = new Map(areas.map((area) => [area.id, area.osAreaId]));
   return completeFloors(areas.map((area) => area.id), document)
-    .map((floor) => ({ level: floor.level, areas: floor.areas.map((room) => ({ ...room, areaId: local.get(room.areaId)! })) }))
+    .map((floor) => ({ level: floor.level, areas: floor.areas
+      .map(({ areaId, x, y, width, height }) => ({ areaId: local.get(areaId)!, x, y, width, height }))
+      .sort((a, b) => (a.areaId < b.areaId ? -1 : a.areaId > b.areaId ? 1 : 0)) }))
     .filter((floor) => floor.areas.length);
 }

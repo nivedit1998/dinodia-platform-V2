@@ -181,4 +181,8 @@ test('a Hub gets the same places under its own Area IDs, without empty floors', 
   assert.deepEqual(floors.flatMap((floor) => floor.areas.map((room) => room.areaId)).sort(), ['area:hall', 'area:new', 'area:study']);
   assert.deepEqual(floors[0].areas.map(({ x, y, width, height }) => [x, y, width, height]), app[0].areas.map(({ x, y, width, height }) => [x, y, width, height]));
   assert.deepEqual(hubFloors([], null), []);
+  const two = (rooms) => hubFloors(areas.slice(0, 2), { version: 2, floors: [{ level: 0, areas: rooms }] });
+  const hall = { areaId: 'p1', x: 0, y: 0, width: 20, height: 20 }, study = { height: 9, width: 9, y: 0, x: 20, areaId: 'p2' };
+  assert.equal(JSON.stringify(two([hall, study])), JSON.stringify(two([study, hall])), 'the order rooms were saved in does not matter');
+  assert.notEqual(JSON.stringify(two([hall, study])), JSON.stringify(two([hall, { ...study, x: 21 }])));
 });

@@ -8136,6 +8136,56 @@ async function pendingInvitationRouteChecks(deliveryEnv) {
     fail(`The Hub floor plan read was not limited to its own Home (${JSON.stringify({ statuses: [plan, otherHomePlan, extraPlan, unsignedPlan].map((r) => r.response.status), rooms: planRooms.length, areas: planAreas.length })})`);
   }
   console.log('[home-panel:integration] PASS: a Hub reads its own floor plan by its own Area IDs; another Home, extra fields and a wrong secret are refused');
+  {
+  // The sync reply's hint: only when asked, never stored, and the same digest as the plan the Hub then fetches.
+  const planBody = { schemaVersion: 'dinodia.v1', homeId: planHome };
+  const syncFor = (body, asks) => machineRequest({ base, path: '/api/hub-agent/v2/sync', machineSecret: customerFixture.machineSecret, body: { ...planHub, ...body,
+    runtime: { ...body.runtime, capabilities: { ...body.runtime.capabilities, ...(asks === undefined ? {} : { homePanelFloorplanV1: asks }) } } } });
+  const hintCursor = await prisma.hubInstallation.findUniqueOrThrow({ where: { id: telemetryHubId }, select: {
+    syncStreamId: true, syncAcceptedSequence: true, manufacturingIdentityId: true, lifecycleStatus: true, acknowledgedCloudRevision: true } });
+  const idle = { ...partialBatch, events: [], streamId: hintCursor.syncStreamId, fromSequence: Number(hintCursor.syncAcceptedSequence) + 1, toSequence: Number(hintCursor.syncAcceptedSequence) };
+  const refresh = { ...idle, configurationRefreshOnly: true };
+  const wanted = plan.body.floorplanDigest, hintOf = (reply) => (reply.response.status === 200 ? reply.body.floorplanDigest : `status ${reply.response.status} ${reply.body?.errorCode}`);
+  const replies = {};
+  for (const [name, body, asks] of [['silent', idle], ['false', idle, false], ['text', idle, 'true'], ['idle', idle, true], ['refresh', refresh, true]]) replies[name] = hintOf(await syncFor(body, asks));
+  const firstBatch = await syncFor(partialBatch, true), replayBatch = await syncFor(partialBatch, true);
+  Object.assign(replies, { batch: hintOf(firstBatch), replay: hintOf(replayBatch) });
+  const planReceipt = await prisma.hubSyncReceipt.findFirstOrThrow({ where: { hubInstallationId: telemetryHubId, fromSequence: BigInt(partialBatch.fromSequence), toSequence: BigInt(partialBatch.toSequence) }, select: { response: true } });
+  const silentOk = ['silent', 'false', 'text'].every((name) => replies[name] === undefined), askedOk = ['idle', 'refresh', 'batch', 'replay'].every((name) => replies[name] === wanted);
+  if (!/^[0-9a-f]{64}$/.test(String(wanted)) || !silentOk || !askedOk || replayBatch.body.duplicate !== true || JSON.stringify(planReceipt.response).includes('floorplanDigest')
+    || JSON.stringify(firstBatch.body.configuration).includes('floorplan')) fail(`The floor plan hint was wrong (${JSON.stringify({ wanted, replies })})`);
+  await prisma.nativeDeviceUsageBucket.deleteMany({ where: { deviceId: partialDevice.id } });
+  await prisma.nativeAnalyticsUnallocated.deleteMany({ where: { deviceId: partialDevice.id } });
+  await prisma.hubSyncReceipt.deleteMany({ where: { hubInstallationId: telemetryHubId, fromSequence: BigInt(partialBatch.fromSequence), toSequence: BigInt(partialBatch.toSequence) } });
+  await prisma.hubInstallation.update({ where: { id: telemetryHubId }, data: partialHubBefore });
+  // An edit changes the digest; the old one never comes back for a different plan.
+  const savedPlan = await prisma.homeDocument.findUnique({ where: { homeId_kind: { homeId: planHome, kind: 'FLOORPLAN' } } });
+  const planIds = await prisma.area.findMany({ where: { homeId: planHome, status: 'ACTIVE' }, select: { id: true } });
+  const moved = { version: 2, floors: [{ level: 0, areas: [] }, { level: 1, areas: planIds.slice(0, 6).map((area, i) => ({ areaId: area.id, x: i * 8, y: 1, width: 7, height: 5 })) }] };
+  await prisma.homeDocument.upsert({ where: { homeId_kind: { homeId: planHome, kind: 'FLOORPLAN' } }, create: { homeId: planHome, kind: 'FLOORPLAN', revision: 1, document: moved }, update: { document: moved } });
+  const editedPlan = await readPlan(planBody), editedHint = hintOf(await syncFor(idle, true));
+  if (editedPlan.response.status !== 200 || editedPlan.body.floorplanDigest === wanted || editedHint !== editedPlan.body.floorplanDigest) fail('An edited floor plan did not change the digest in both places');
+  if (savedPlan) await prisma.homeDocument.update({ where: { homeId_kind: { homeId: planHome, kind: 'FLOORPLAN' } }, data: { document: savedPlan.document } });
+  else await prisma.homeDocument.delete({ where: { homeId_kind: { homeId: planHome, kind: 'FLOORPLAN' } } });
+  // Lost authority: a correctly signed request gets no plan, and is put right again afterwards.
+  const planHomeRow = await prisma.home.findUniqueOrThrow({ where: { id: planHome }, select: { activeHubInstallationId: true, lifecycle: true } });
+  const refusals = {};
+  for (const [name, change, undo] of [
+    ['replaced installation', () => prisma.hubInstallation.update({ where: { id: telemetryHubId }, data: { lifecycleStatus: 'REPLACED' } }), () => prisma.hubInstallation.update({ where: { id: telemetryHubId }, data: { lifecycleStatus: hintCursor.lifecycleStatus } })],
+    ['superseded installation', () => prisma.home.update({ where: { id: planHome }, data: { activeHubInstallationId: null } }), () => prisma.home.update({ where: { id: planHome }, data: { activeHubInstallationId: planHomeRow.activeHubInstallationId } })],
+    ['deregistered Home', () => prisma.home.update({ where: { id: planHome }, data: { lifecycle: 'WAITING_FOR_HUB_CLEANUP' } }), () => prisma.home.update({ where: { id: planHome }, data: { lifecycle: planHomeRow.lifecycle } })],
+  ]) {
+    await change();
+    try { const reply = await readPlan(planBody); refusals[name] = [reply.response.status, reply.body?.errorCode, Boolean(reply.body?.floors)]; } finally { await undo(); }
+  }
+  const oversized = await fetch(`${base}/api/hub-agent/v2/floorplan`, { method: 'POST', duplex: 'half', headers: { 'Content-Type': 'application/json' },
+    body: new ReadableStream({ start(c) { for (let i = 0; i < 4; i += 1) c.enqueue(new Uint8Array(2048).fill(32)); c.close(); } }) });
+  const restored = await readPlan(planBody);
+  if (Object.values(refusals).some(([status, code, floors]) => status !== 401 || code !== 'hub_floorplan_authority_changed' || floors) || oversized.status !== 413 || restored.body?.floorplanDigest !== wanted) {
+    fail(`The floor plan was not refused without authority (${JSON.stringify({ refusals, oversized: oversized.status, restored: restored.response.status })})`);
+  }
+  console.log('[home-panel:integration] PASS: the sync hint is sent only when asked, matches the plan, is never stored; lost authority and oversized requests are refused');
+  }
   await prisma.deviceAreaAssignment.update({ where: { id: partialAssignment.id }, data: { validFrom: partialObservedAt, validUntil: null } });
   const partialAccepted = await machineRequest({ base, path: '/api/hub-agent/v2/sync', machineSecret: customerFixture.machineSecret,
     body: { serial: customerFixture.identityOneSerial, identityGeneration: customerFixture.identityOneGeneration, ...partialBatch } });
