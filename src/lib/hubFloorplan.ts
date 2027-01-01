@@ -6,10 +6,24 @@ import { sha256 } from './stage1Crypto';
 import type { AuthenticatedHub } from './stage1HubAuth';
 
 type Floors = ReturnType<typeof hubFloors>;
-export type HubFloorplan = { homeId: string; revision: number; floors: Floors; floorplanDigest: string };
+export type HubFloorplan = { homeId: string; revision: number; floors: Floors; floorplanDigest: string; floorplanVersion: string };
 
 /**
- * The plan a Hub may keep for its wall panels, with a digest that changes exactly when those floors do. Authority and plan
+ * One short value that changes whenever the saved plan or the Home's rooms do. The database works it out, so asking costs one
+ * query and about a hundred bytes however large the plan is. It says nothing about the plan itself. Null unless this is the Home's active Hub.
+ */
+async function floorplanVersion(db: Pick<Prisma.TransactionClient, '$queryRaw'>, hub: AuthenticatedHub): Promise<string | null> {
+  const [row] = await db.$queryRaw<{ version: string }[]>`
+    SELECT encode(sha256(convert_to(concat_ws('|',
+      (SELECT concat(d."revision", ':', extract(epoch FROM d."updatedAt")) FROM "HomeDocument" d WHERE d."homeId" = h."id" AND d."kind" = 'FLOORPLAN'), '/',
+      (SELECT string_agg(concat(a."id", ':', a."osAreaId"), ',' ORDER BY a."createdAt", a."id") FROM "Area" a WHERE a."homeId" = h."id" AND a."status" = 'ACTIVE')
+    ), 'UTF8')), 'hex') AS version
+    FROM "Home" h WHERE h."id" = ${hub.installation.homeId}::uuid AND h."activeHubInstallationId" = ${hub.installation.id}::uuid`;
+  return row?.version ?? null;
+}
+
+/**
+ * The plan a Hub may keep for its wall panels, with a digest of exactly those floors. Authority and plan
  * are read in one snapshot: null unless this exact identity is still active and bound to the Home's active installation.
  */
 export async function readHubFloorplan(hub: AuthenticatedHub, limits: { maxWait: number; timeout: number }): Promise<HubFloorplan | null> {
@@ -37,19 +51,21 @@ export async function readHubFloorplan(hub: AuthenticatedHub, limits: { maxWait:
     // The same rooms in the same order as the app's floor plan, so both show the same places.
     const areas = await tx.area.findMany({ where: { homeId, status: 'ACTIVE' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 64, select: { id: true, osAreaId: true } });
     const floors = hubFloors(areas, row?.document);
-    return { homeId, revision: row?.revision ?? 0, floors, floorplanDigest: sha256(JSON.stringify(floors)) };
+    const version = await floorplanVersion(tx, hub);
+    if (!version) return null;
+    return { homeId, revision: row?.revision ?? 0, floors, floorplanDigest: sha256(JSON.stringify(floors)), floorplanVersion: version };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, ...limits });
 }
 
 /** Literal true on this signed request only; never a saved capability or a software version. */
-export const asksForFloorplanDigest = (capabilities: Record<string, unknown>) => capabilities.homePanelFloorplanV1 === true;
+export const asksForFloorplanVersion = (capabilities: Record<string, unknown>) => capabilities.homePanelFloorplanV1 === true;
 
-/** For a sync reply that has already been committed: a short best-effort read that can only add a hint or leave it out. */
-export async function floorplanHint(hub: AuthenticatedHub): Promise<{ floorplanDigest?: string }> {
+/** For a sync reply that has already been committed: one best-effort query that can only add a hint or leave it out. */
+export async function floorplanHint(hub: AuthenticatedHub): Promise<{ floorplanVersion?: string }> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 2_500); });
-    const plan = await Promise.race([readHubFloorplan(hub, { maxWait: 1_000, timeout: 1_500 }).catch(() => null), late]);
-    return plan ? { floorplanDigest: plan.floorplanDigest } : {};
+    const version = await Promise.race([floorplanVersion(prisma, hub).catch(() => null), late]);
+    return version ? { floorplanVersion: version } : {};
   } catch { return {}; } finally { clearTimeout(timer); }
 }

@@ -10,7 +10,7 @@ const load = (file, modules) => {
 };
 const hub = { installation: { id: 'hub', homeId: 'home' }, identity: { id: 'identity', serialNumber: 'serial', identityGeneration: 1 } };
 function fixture({ installation = {}, home = {}, identity = { id: 'identity' }, broken, slow } = {}) {
-  let planReads = 0;
+  let planReads = 0, queries = 0;
   const tx = {
     hubInstallation: { findUnique: async () => ({ id: 'hub', homeId: 'home', manufacturingIdentityId: 'identity', serialNumberSnapshot: 'serial', state: 'ACTIVE', lifecycleStatus: 'ACTIVE', ...installation }) },
     home: { findUnique: async () => ({ lifecycle: 'ACTIVE', installationStatus: 'COMPLETE', activeHubInstallationId: 'hub', ...home }) },
@@ -18,20 +18,23 @@ function fixture({ installation = {}, home = {}, identity = { id: 'identity' }, 
     homeDocument: { findUnique: async () => { planReads++; if (broken) throw new Error('database'); return { revision: 3, document: null }; } },
     area: { findMany: async () => [{ id: 'p1', osAreaId: 'area:b' }, { id: 'p2', osAreaId: 'area:a' }] },
   };
+  const version = async () => { queries++; if (broken) throw new Error('database'); return slow ? new Promise(() => {}) : home.activeHubInstallationId ? [] : [{ version: 'a'.repeat(64) }]; };
+  tx.$queryRaw = version;
   const api = load('src/lib/hubFloorplan.ts', {
-    '@prisma/client': require('../src/generated/prisma'), './prisma': { prisma: { $transaction: (run) => (slow ? new Promise(() => {}) : run(tx)) } },
+    '@prisma/client': require('../src/generated/prisma'), './prisma': { prisma: { $transaction: (run) => run(tx), $queryRaw: version } },
     './homeFloorplan': load('src/lib/homeFloorplan.ts', {}), './nativeInstallationSyncMode': load('src/lib/nativeInstallationSyncMode.ts', {}),
     './stage1Crypto': { sha256: (text) => require('node:crypto').createHash('sha256').update(text).digest('hex') },
   });
-  return { ...api, reads: () => planReads };
+  return { ...api, reads: () => planReads, queries: () => queries };
 }
-test('the hint is the digest of the plan itself, and only literal true asks for it', async () => {
+test('the hint is the version that comes with the plan, costs one query, and only literal true asks for it', async () => {
   const f = fixture(), plan = await f.readHubFloorplan(hub, {});
   assert.deepEqual(plan.floors[0].areas.map((room) => room.areaId), ['area:a', 'area:b']);
   assert.match(plan.floorplanDigest, /^[0-9a-f]{64}$/);
-  assert.deepEqual(await f.floorplanHint(hub), { floorplanDigest: plan.floorplanDigest });
-  for (const value of ['true', 1, {}, false, undefined]) assert.equal(f.asksForFloorplanDigest({ homePanelFloorplanV1: value }), false);
-  assert.equal(f.asksForFloorplanDigest({ homePanelFloorplanV1: true }), true);
+  const before = f.queries(), reads = f.reads(); assert.deepEqual(await f.floorplanHint(hub), { floorplanVersion: plan.floorplanVersion });
+  assert.equal(f.queries() - before, 1); assert.equal(f.reads(), reads, 'the plan itself is not read');
+  for (const value of ['true', 1, {}, false, undefined]) assert.equal(f.asksForFloorplanVersion({ homePanelFloorplanV1: value }), false);
+  assert.equal(f.asksForFloorplanVersion({ homePanelFloorplanV1: true }), true);
 });
 test('without current authority the plan is not even read', async () => {
   for (const [name, change] of Object.entries({
@@ -40,8 +43,9 @@ test('without current authority the plan is not even read', async () => {
     'replaced': { installation: { lifecycleStatus: 'REPLACED' } }, 'superseded': { home: { activeHubInstallationId: 'newer' } },
     'deregistered': { home: { lifecycle: 'WAITING_FOR_HUB_CLEANUP' } }, 'still installing': { home: { installationStatus: 'IN_PROGRESS' } },
     'claimable': { home: { lifecycle: 'CLAIMABLE' } },
-  })) { const f = fixture(change); assert.equal(await f.readHubFloorplan(hub, {}), null, name); assert.deepEqual(await f.floorplanHint(hub), {}, name); assert.equal(f.reads(), 0, name); }
+  })) { const f = fixture(change); assert.equal(await f.readHubFloorplan(hub, {}), null, name); assert.equal(f.reads(), 0, name); }
 });
+test('a Hub that is no longer the active one gets no hint', async () => assert.deepEqual(await fixture({ home: { activeHubInstallationId: 'newer' } }).floorplanHint(hub), {}));
 test('a failed or stuck read leaves the hint out', async () => {
   assert.deepEqual(await fixture({ broken: true }).floorplanHint(hub), {});
   const started = Date.now(); assert.deepEqual(await fixture({ slow: true }).floorplanHint(hub), {}); assert.ok(Date.now() - started < 4000);
