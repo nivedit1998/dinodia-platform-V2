@@ -1022,6 +1022,7 @@ test('R11 CloudURL route issues a fresh signed challenge and rejects a replayed 
   });
   let replayPreviousResponse = false;
   let previousSignedResponse;
+  let hubClockAheadMs = 0;
   const observedChallenges = [];
   const previousFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
@@ -1029,7 +1030,7 @@ test('R11 CloudURL route issues a fresh signed challenge and rejects a replayed 
     const challenge = parsed.searchParams.get('challenge') || '';
     observedChallenges.push(challenge);
     if (replayPreviousResponse && previousSignedResponse) return new Response(JSON.stringify(previousSignedResponse), { status: 200, headers: { 'content-type': 'application/json' } });
-    const unsigned = { version: 1, serial: identity.serialNumber, cloudUrl: `https://${installation.reservedHostname}`, challenge, tunnelId: requestedTunnelId, tunnelName: installation.reservedTunnelName, timestamp: Date.now(), identityFingerprint: fingerprint, identityGeneration: 1 };
+    const unsigned = { version: 1, serial: identity.serialNumber, cloudUrl: `https://${installation.reservedHostname}`, challenge, tunnelId: requestedTunnelId, tunnelName: installation.reservedTunnelName, timestamp: Date.now() + hubClockAheadMs, identityFingerprint: fingerprint, identityGeneration: 1 };
     const bodyHash = sha256(hubAuth.canonicalCloudUrlUnsignedBody(unsigned));
     const signedBody = { ...unsigned, bodyHash };
     previousSignedResponse = { ok: true, ...signedBody, hubSignature: crypto.sign(null, Buffer.from(hubAuth.canonicalCloudUrlChallenge(signedBody)), privateKey).toString('base64url') };
@@ -1068,6 +1069,13 @@ test('R11 CloudURL route issues a fresh signed challenge and rejects a replayed 
     assert.notEqual(observedChallenges[0], observedChallenges[1], 're-verification must use a fresh challenge');
 
     replayPreviousResponse = false;
+    // A Hub's clock is never exactly the Platform's: din-home-003 ran 35 ms fast and failed this check on and off.
+    for (const [aheadMs, status] of [[35, 200], [4_000, 200], [30_000, 502], [-4 * 60_000, 200], [-6 * 60_000, 502]]) {
+      hubClockAheadMs = aheadMs;
+      assert.equal((await call(true)).status, status, `a Hub clock ${aheadMs} ms ahead`);
+    }
+    hubClockAheadMs = 0;
+
     installation.cloudflareTunnelId = null;
     boundTunnelId = null;
     firstInstallAllowed = false;

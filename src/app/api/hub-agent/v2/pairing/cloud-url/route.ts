@@ -8,6 +8,9 @@ import { randomSecret, sha256 } from '@/lib/stage1Crypto';
 
 export const dynamic = 'force-dynamic';
 
+// A Hub clock can run slightly fast, so its fresh answer may look a moment early. The one-time challenge is what stops replays.
+const HUB_CLOCK_AHEAD_MS = 5_000;
+
 function validCompanyUrl(value: string): boolean {
   try {
     const url = new URL(value);
@@ -85,7 +88,7 @@ export async function POST(request: Request) {
     const responseCanonical = canonicalCloudUrlChallenge(responseBody);
     const unsignedBodyHash = sha256(canonicalCloudUrlUnsignedBody({ serial: responseBody.serial, cloudUrl: responseBody.cloudUrl, challenge: responseBody.challenge, tunnelId: responseBody.tunnelId, tunnelName: responseBody.tunnelName, timestamp: responseBody.timestamp, identityFingerprint: responseBody.identityFingerprint, identityGeneration: responseBody.identityGeneration }));
     const now = Date.now();
-    const signatureValid = remote.ok && remoteShapeValid && strictTypes && responseBody.version === 1 && responseBody.serial === hub.installation.serialNumberSnapshot && responseBody.cloudUrl === cloudUrl && responseBody.challenge === challenge && responseBody.tunnelId === tunnelId && responseBody.tunnelName === tunnelName && responseBody.timestamp <= now && responseBody.timestamp >= now - 5 * 60 * 1000 && /^[a-f0-9]{64}$/i.test(responseBody.bodyHash) && responseBody.bodyHash === unsignedBodyHash && responseBody.identityFingerprint === hub.identity.signingKeyFingerprint && responseBody.identityGeneration === hub.identity.identityGeneration && crypto.verify(null, Buffer.from(responseCanonical), publicKey, Buffer.from(String(signed.hubSignature), 'base64url'));
+    const signatureValid = remote.ok && remoteShapeValid && strictTypes && responseBody.version === 1 && responseBody.serial === hub.installation.serialNumberSnapshot && responseBody.cloudUrl === cloudUrl && responseBody.challenge === challenge && responseBody.tunnelId === tunnelId && responseBody.tunnelName === tunnelName && responseBody.timestamp <= now + HUB_CLOCK_AHEAD_MS && responseBody.timestamp >= now - 5 * 60 * 1000 && /^[a-f0-9]{64}$/i.test(responseBody.bodyHash) && responseBody.bodyHash === unsignedBodyHash && responseBody.identityFingerprint === hub.identity.signingKeyFingerprint && responseBody.identityGeneration === hub.identity.identityGeneration && crypto.verify(null, Buffer.from(responseCanonical), publicKey, Buffer.from(String(signed.hubSignature), 'base64url'));
     if (!signatureValid) {
       await prisma.cloudUrlVerification.updateMany({ where: { id: verification.id, challengeHash, status: 'PENDING' }, data: { status: 'FAILED', failedAt: new Date(), signedResponseDigest: signed && Object.keys(signed).length ? sha256(JSON.stringify(signed)) : null } });
       throw new Stage1AuthError(502, 'cloudflare_remote_verification_failed', 'The CloudURL did not prove the registered hub identity');
