@@ -62,7 +62,7 @@ export function acceptHomePanels(capabilities: Record<string, unknown>, identity
   capabilities.homePanels = { receivedAt: now.toISOString(), identityGeneration, panels: parseHomePanels(supplied, now.getTime()) } satisfies StoredHomePanels;
 }
 
-/** Sync: whatever its body says about panels is ignored, and the stored value stays. */
+/** Sync, and a heartbeat from a Hub its Home does not use: whatever the body says about panels is ignored, and the stored value stays. */
 export function keepHomePanels(capabilities: Record<string, unknown>, stored: unknown): Record<string, unknown> {
   const next = { ...capabilities };
   delete next.homePanels;

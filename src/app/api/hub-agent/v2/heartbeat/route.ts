@@ -6,7 +6,7 @@ import { authenticateHub } from '@/lib/stage1HubAuth';
 import { validateLanEndpointObservation, validateLanTlsIdentity } from '@/lib/lanEndpoint';
 import { enforcePersistentRateLimit } from '@/lib/rateLimit';
 import { sha256 } from '@/lib/stage1Crypto';
-import { acceptHomePanels, FULL_HOME_CLEANUP } from '@/lib/homePanelReport';
+import { acceptHomePanels, FULL_HOME_CLEANUP, keepHomePanels } from '@/lib/homePanelReport';
 import { currentCloudflareTunnelStatus, parseHubSyncOutboxReport } from '@/lib/hubSyncTelemetry';
 
 export const dynamic = 'force-dynamic';
@@ -50,15 +50,21 @@ export async function POST(request: Request) {
         syncDroppedTelemetryCount: syncReport.droppedTelemetryCount,
       } : {}),
     };
-    // Only the Hub its Home uses now, under its current identity, may say which Home Panels there are. Any other Hub still counts as alive.
-    const panelsStored = safeCapabilities?.homePanels !== undefined && (await prisma.hubInstallation.updateMany({ where: {
-      id: hub.installation.id, lifecycleStatus: 'ACTIVE', manufacturingIdentityId: hub.identity.id, manufacturingIdentity: { status: 'ACTIVE' },
+    // Only the Hub its Home uses now, under its current identity, may change which Home Panels there are, or clear them.
+    // Any other Hub still counts as alive, and the stored panels stay as they were.
+    const id = hub.installation.id;
+    const panelsAccepted = safeCapabilities ? (await prisma.hubInstallation.updateMany({ where: {
+      id, lifecycleStatus: 'ACTIVE', manufacturingIdentityId: hub.identity.id, manufacturingIdentity: { status: 'ACTIVE' },
       activeForHomes: { some: { id: hub.installation.homeId } }, OR: [{ cleanupState: null }, { cleanupState: { not: FULL_HOME_CLEANUP } }],
-    }, data: pulse })).count > 0;
-    if (!panelsStored) {
-      if (safeCapabilities) delete safeCapabilities.homePanels;
-      await prisma.hubInstallation.update({ where: { id: hub.installation.id }, data: pulse });
-    }
+    }, data: pulse })).count > 0 : false;
+    if (!panelsAccepted) await prisma.$transaction(async (tx) => {
+      if (safeCapabilities) {
+        const [stored] = await tx.$queryRaw<Array<{ homePanels: unknown }>>`
+          SELECT "capabilitySummary"->'homePanels' AS "homePanels" FROM "HubInstallation" WHERE id = ${id}::uuid FOR UPDATE`;
+        pulse.capabilitySummary = keepHomePanels(safeCapabilities, stored?.homePanels) as Prisma.InputJsonValue;
+      }
+      await tx.hubInstallation.update({ where: { id }, data: pulse });
+    });
 
     if (hub.body.lanEndpoint === undefined && hub.body.lanTlsIdentity === undefined) {
       return NextResponse.json({ ok: true, online: true, lastSeenAt: now.toISOString() }, { headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' } });

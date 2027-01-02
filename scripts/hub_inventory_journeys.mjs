@@ -339,16 +339,17 @@ await journey('H20 Home Panels: only the Home\'s current Hub, under its active i
 
   await prisma.home.update({ ...home, data: { activeHubInstallationId: null } });
   await prisma.hubInstallation.update({ ...online, data: { lastSeenAt: new Date(Date.now() - 3_600_000) } });
-  ok(await heartbeat(report('Unlinked')));
+  ok(await heartbeat(report('Unlinked'))); assert.equal(await stored(), kept, 'a refused list does not erase the stored one');
+  ok(await heartbeat(undefined)); assert.equal(await stored(), kept, 'nor may that Hub clear it');
   const unlinked = await prisma.hubInstallation.findUniqueOrThrow(online);
   assert.ok(Date.now() - unlinked.lastSeenAt.getTime() < 60_000, 'it still counts as alive'); assert.ok(!JSON.stringify(unlinked.capabilitySummary).includes('Unlinked'));
   await hidden('not the Hub this Home uses');
   await prisma.home.update({ ...home, data: { activeHubInstallationId: ids.online } });
 
-  ok(await heartbeat(report('Kept')));
+  assert.deepEqual((await shown()).panels.map((panel) => panel.name), ['Kept'], 'back in use, the stored list is shown again');
   for (const change of [{ lifecycleStatus: 'REPLACED' }, { cleanupState: 'WAITING_FOR_FULL_HOME_DEREGISTRATION' }]) {
     await prisma.hubInstallation.update({ ...online, data: change }); await hidden(JSON.stringify(change));
-    const denied = await heartbeat(report('Too late')); assert.ok(!(await stored())?.includes('Too late'), `${JSON.stringify(change)} ${denied.status}`);
+    const denied = await heartbeat(report('Too late')); assert.equal(await stored(), kept, `${JSON.stringify(change)} ${denied.status}`);
     await prisma.hubInstallation.update({ ...online, data: { lifecycleStatus: before.lifecycleStatus, cleanupState: before.cleanupState } });
   }
   const identity = { where: { id: before.manufacturingIdentityId } };
@@ -418,7 +419,7 @@ await journey('H21 Home Panels: homeowners, tenants, the Hub relay, the phone si
   // A stand-in Hub for the two Alexa calls that ask one.
   const asked = [];
   const standIn = createServer(async (request, response) => {
-    let raw = ''; for await (const chunk of request) raw += chunk; asked.push(request.url);
+    request.resume(); asked.push(request.url);
     response.setHeader('content-type', 'application/json');
     response.end(JSON.stringify(request.url.endsWith('/state') ? { schemaVersion: 'dinodia.v1', endpointId, homeId: ids.homeAlder, membershipId: membership.id, deviceId: light.osDeviceId, descriptorRevision: 1,
       states: [{ controlId: 'power', value: true, quality: 'fresh', revision: 1, observedAt: new Date().toISOString(), validUntil: hour(1).toISOString() }] } : { status: 'succeeded' }));
